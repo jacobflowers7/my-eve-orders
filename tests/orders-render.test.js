@@ -87,7 +87,11 @@ function doc() {
   check("all four orders rendered", (r.html.match(/<tr>/g) || []).length === 4);
   check("item names present", r.html.includes("Tritanium") && r.html.includes("Pyerite"));
   check("station names resolved", r.html.includes("Jita IV - Moon 4"));
-  check("sell target rendered (100*1.2=120)", r.html.includes("120"));
+  check("the table breaks a sell tie and retains the original Jita target",
+        r.html.includes("copyOrderPrice(119.9, this)") && r.html.includes("Jita target 120") &&
+        r.html.includes("Lower profit") && !r.html.includes("copyOrderPrice(120, this)"));
+  check("table delta follows the adjusted sell target", r.html.includes("copyOrderPrice(-10.1, this)"));
+  check("the table breaks a buy tie on a leading order", r.html.includes("copyOrderPrice(80.01, this)"));
   check("buy row tagged", r.html.includes("BUY"));
   check("partial badge on mid-history basis", r.html.includes("partial"));
   check("no-ref order shows n/a not NaN", !r.html.includes("NaN"));
@@ -118,10 +122,10 @@ function doc() {
   // 0% tie, so it must show the word "solo" instead of a percentage.
   check("solo listing shows the word 'solo', not 0.0%", r.html.includes(">solo<"));
   check("solo listing is not painted with the winning green", !r.html.includes('profit-pos">solo'));
-  // order #1: delta=-10 (target 120 < price 130), impact=|−10|×10=100 → cell must
+  // order #1: delta=-10.1 (target 119.9 < price 130), impact=|−10.1|×10=101 → cell must
   // carry the loss color even though impact itself is an unsigned magnitude
   check("impact cell colored by delta's direction, not left neutral",
-        r.html.includes('<td class="col-num profit-neg">100</td>'));
+        r.html.includes('<td class="col-num profit-neg">101</td>'));
 
   // Empty roster → login prompt, table hidden
   const d2 = doc();

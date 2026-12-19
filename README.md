@@ -5,7 +5,7 @@ A standalone market-order manager for EVE Online. Single-file, no build step, no
 ## What it does
 
 - Logs in as multiple EVE characters, across multiple accounts, at once.
-- Shows every active market order for every logged-in character: your price, weighted-average cost basis, live Jita reference price, how far you are off the best competing offer at the order's own station, and a markup-driven target price.
+- Shows every active market order for each logged-in character, including your price, weighted-average cost, Jita reference, best rival at your station and a competitive target price.
 - Click Avg Cost to see the contributing purchases or the imported average used when purchase records are missing.
 - Compare current margin and profit with projected values at your target price.
 - Exports everything to a real Excel workbook — with live formulas, not a static snapshot. Edit the Global Markup %, Broker Fee %, or Sales Tax % cells in Excel and every row recalculates.
@@ -46,10 +46,18 @@ Register your own application at [developers.eveonline.com/applications](https:/
 
 - **Focus** opens on **Needs repricing**. Undercut sells and outbid buys appear in descending order of impact, the absolute change in unit price multiplied by the quantity left. Choose **All orders** to see the rest. The small scale shows your listing as a dot, the rival as a ring and the target as a diamond. Each order has its own scale.
 - **Copy target** copies a plain number without commas or a currency suffix. Paste it in the EVE client. A copy confirmation leaves the order in the queue until a refresh shows a change. If clipboard access fails, select the value manually or retry.
-- **Details** opens beside the queue on large screens and fills the screen on phones. Select an order to inspect fees, cost, projected profit and the exact station. Use **Apply** to override the markup for that item across all characters. **Reset** restores the global rule. The target uses Jita plus markup on sells and Jita minus markup on buys. Check amber warnings before copying a target that ties or still trails a rival.
+- **Details** opens beside the queue on large screens and fills the screen on phones. Select an order to inspect fees, cost, projected profit and the exact station. Use **Apply** to override the markup for that item across all characters. **Reset** restores the global rule.
 - **Table** starts with all orders and retains the 17 sortable or editable columns. Use **Columns** to choose a compact set or individual fields. The item stays visible while scrolling sideways. **Export all** includes every loaded order regardless of filters.
 
 Item thumbnails use the [EVE Image Server](https://developers.eveonline.com/docs/services/image-server/) with public type IDs. Missing images do not prevent pricing or copying.
+
+### How Copy target works
+
+The **Jita target** adds your markup to the Jita reference for sells and subtracts it for buys, rounded to the nearest [valid EVE price](https://www.eveonline.com/news/view/broker-relations). If that price already beats the best rival at your station, Copy target keeps it. Otherwise the app undercuts the lowest competing sell by one tick or bids one tick above the highest competing buy.
+
+For example, a Jita sell target of 64,800,000 ISK loses to a rival at 64,250,000. The button copies **64,240,000**. An amber warning shows the original Jita target alongside the adjusted price. Details shows the reduction in profit after fees or the additional purchase cost across all remaining units. Delta, impact, projected profit and the Excel formulas use the copy price.
+
+Solo orders keep the Jita target. When the station book is incomplete, **Rival unknown** warns that the app cannot verify the target against competitors. If the Jita reference is missing, the markup produces an invalid price, or a rival sell is already at 0.01 ISK, there is no price to copy. Refresh before repricing if the market may have changed.
 
 ## The "vs Best %" column
 

@@ -111,16 +111,19 @@ async function checkFilters(page, rows) {
 }
 
 async function checkCopy(page, sabre, tengu) {
-  const copy = sabre.locator('[data-copy="64800000"]');
+  const copy = sabre.locator('[data-copy="64240000"]');
+  assert.match(await sabre.innerText(), /Lower profit/);
+  assert.match(await sabre.innerText(), /Jita target 64,800,000/);
+  assert.equal(await sabre.locator('[data-copy="64800000"]').count(), 0);
   await copy.click();
   await page.locator("#copy-message").filter({ hasText: /copied/i }).waitFor({ state: "attached" });
-  assert.equal(await page.evaluate(() => window.copied), "64800000");
-  assert.match(await copy.innerText(), /64,800,000/);
+  assert.equal(await page.evaluate(() => window.copied), "64240000");
+  assert.match(await copy.innerText(), /64,240,000/);
   await page.evaluate(() => { window.rejectCopy = true; });
   await tengu.locator('[data-copy="432000000"]').click();
   await page.locator("#manual-price").waitFor();
   assert.equal(await page.inputValue("#manual-price"), "432000000");
-  assert.equal(await page.evaluate(() => window.copied), "64800000", "failed write keeps previous clipboard");
+  assert.equal(await page.evaluate(() => window.copied), "64240000", "failed write keeps previous clipboard");
   await page.evaluate(() => { window.rejectCopy = false; });
   await page.click('[data-action="retry-copy"]');
   await page.locator("#copy-fallback").waitFor({ state: "hidden" });
@@ -138,7 +141,13 @@ async function checkDetails(page, sabre) {
   await sabre.locator('[data-action="details"]').click();
   const details = page.locator("#order-details");
   await details.waitFor();
-  assert.match(await details.innerText(), /550,000/);
+  assert.match(await details.innerText(), /10,000 ISK\) below the best rival/);
+  assert.match(await details.innerText(), /6,276,480 ISK less profit after fees/);
+  assert.match(await details.innerText(), /Jita target\s+64,800,000/);
+  await details.locator('[data-copy="-1660000"]').click();
+  assert.equal(await page.evaluate(() => window.copied), "-1660000");
+  await details.locator(".detail-copy").click();
+  assert.equal(await page.evaluate(() => window.copied), "64240000");
   await assertFits(page, "Details");
   await details.locator('[data-action="cost"]').click();
   await page.locator("#cost-basis-modal-body").filter({ hasText: "54,700,000" }).waitFor();
@@ -147,9 +156,25 @@ async function checkDetails(page, sabre) {
   await details.locator("#detail-markup").fill("18");
   await details.locator('#detail-pricing button[type="submit"]').click();
   await details.locator('[data-copy="63720000"]').waitFor();
-  assert.doesNotMatch(await details.innerText(), /550,000/);
+  assert.doesNotMatch(await details.innerText(), /less profit|64,800,000/);
   await details.locator('[data-action="close"]:visible').first().click();
   await sabre.locator('[data-copy="63720000"]').waitFor();
+  assert.doesNotMatch(await sabre.innerText(), /Lower profit/);
+}
+
+async function checkBuyAdjustment(page, tengu) {
+  await tengu.locator('[data-action="details"]').click();
+  const details = page.locator("#order-details");
+  await details.locator("#detail-markup").fill("25");
+  await details.locator('#detail-pricing button[type="submit"]').click();
+  assert.match(await details.innerText(), /288,000,000 ISK more/);
+  assert.match(await details.innerText(), /Jita target\s+405,000,000/);
+  await details.locator(".detail-copy").click();
+  assert.equal(await page.evaluate(() => window.copied), "429000000", "one bid tick above 428,900,000");
+  await details.locator('[data-action="reset-markup"]').click();
+  await details.locator('[data-copy="432000000"]').waitFor();
+  await details.locator('[data-action="close"]:visible').first().click();
+  assert.doesNotMatch(await tengu.innerText(), /Higher buy cost/);
 }
 
 async function checkPanels(page) {
@@ -213,6 +238,7 @@ async function exercise(browser, width) {
   if (!mobile) await checkFilters(page, rows);
   await checkCopy(page, sabre, tengu);
   await checkDetails(page, sabre);
+  await checkBuyAdjustment(page, tengu);
   await checkPanels(page);
   if (!mobile) await checkDelayedWallet(page);
   if (mobile) {
@@ -229,7 +255,10 @@ async function exercise(browser, width) {
   assert.equal(await row.locator("td").count(), 17, "advanced view retains all columns");
   assert.match(await row.innerText(), /63,720,000/);
   await assertFits(page, "Table");
-  await page.locator("#orders-tbody tr").filter({ hasText: "Pyerite" }).locator(".table-detail").click();
+  const pyerite = page.locator("#orders-tbody tr").filter({ hasText: "Pyerite" });
+  await pyerite.locator(".target-value").click();
+  assert.equal(await page.evaluate(() => window.copied), "19.01", "table undercuts the tied rival");
+  await pyerite.locator(".table-detail").click();
   assert.equal(await page.innerText("#detail-title"), "Pyerite", "open a tied order outside the repricing queue");
   await page.keyboard.press("Escape");
   assert.equal(await page.isVisible("#orders-table"), true, "return to the advanced table");

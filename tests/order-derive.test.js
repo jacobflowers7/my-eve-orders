@@ -23,8 +23,7 @@ const { run, check, summary } = require("./harness");
       noRef:    deriveOrderRow(sell, basis, null, rules, fees),
       zeroFees: deriveOrderRow(sell, basis, 100, rules, { brokerFee: 0, salesTax: 0 }),
       belowRef: deriveOrderRow({ ...sell, price: 90 }, basis, 100, rules, fees),
-      // bestRef is the 6th positional param that ref/basis math doesn't touch —
-      // must be independent of, and not confused with, the Jita ref (100 here).
+      // Rival pricing changes the target without changing the Jita reference.
       // It is the best RIVAL offer: our own orders are filtered out upstream,
       // so any value here belongs to another player. The 7th param says whether
       // the station's book could be read at all.
@@ -37,11 +36,44 @@ const { run, check, summary } = require("./harness");
       // No rival offer, but the book WAS readable: nobody else is listed here.
       soloSell:   deriveOrderRow(sell, basis, 100, rules, fees, null, true),
       soloBuy:    deriveOrderRow({ ...buy, price: 130 }, basis, 100, rules, fees, null, true),
+      stale:      deriveOrderRow(sell, basis, 100, rules, fees, 110, false),
+      override:   deriveOrderRow({ ...sell, type_id: 35 }, basis, 100, rules, fees, 140, true),
+      floor:      deriveOrderRow(sell, basis, 100, rules, fees, 0.01, true),
+      noJita:     deriveOrderRow(sell, basis, null, rules, fees, 110, true),
+      invalid:    deriveOrderRow(buy, basis, 100, { ...rules, globalPct: 100 }, fees, 90, true),
+      competitiveBuy: deriveOrderRow(buy, basis, 100, rules, fees, 75, true),
+      ticks: [0.02, 5.63, 99.99, 100, 1000, 1000000, 64250000, 428900000, 1e13].map(price => [
+        deriveOrderRow(sell, basis, price, rules, fees, price, true).target,
+        deriveOrderRow(buy, basis, price, rules, fees, price, true).target,
+      ]),
+      rounded: [99.995, 108.04, 108.05, 12345678, 999950].map(price =>
+        deriveOrderRow(sell, null, price, { ...rules, globalPct: 0 }, fees, null, true).target),
+      roundedTie: deriveOrderRow(sell, basis, 99.99, rules, fees, 120, true),
     };
   `);
 
   check("global markup resolves", r.globalPct === 20);
   check("per-item override wins", r.overridePct === 50);
+  check("losing markup undercuts the rival and keeps its Jita comparison",
+        r.beaten.jitaTarget === 120 && r.beaten.target === 109.9);
+  check("delta and impact use the actual copy price", r.beaten.delta === -20.1 && r.beaten.impact === 201);
+  check("profit and margin use the actual copy price after fees",
+        Math.abs(r.beaten.projEstProfit - 33.06) < 1e-9 && Math.abs(r.beaten.projMarginPct - 3.306) < 1e-9);
+  check("outbid buy steps above the rival", r.buyOutbid.jitaTarget === 80 && r.buyOutbid.target === 140.1);
+  check("a winning Jita price is preserved on either side", r.winning.target === 120 && r.competitiveBuy.target === 80);
+  check("item overrides feed the same competition check", r.override.jitaTarget === 150 && r.override.target === 139.9);
+  check("solo and unreadable books preserve Jita, even if an old rival price is supplied",
+        r.soloBuy.target === 80 && r.soloSell.target === 120 && r.stale.target === 120);
+  check("a rival cannot create a missing or invalid Jita target", r.noJita.target == null && r.invalid.target == null);
+  check("no lower tick leaves current profit intact and target projections blank",
+        r.floor.target === null && r.floor.delta === null && r.floor.impact === 0 &&
+        r.floor.projEstProfit === null && r.floor.projMarginPct === null && r.floor.estProfit > 0);
+  check("valid steps change on the correct side of powers of ten", JSON.stringify(r.ticks) === JSON.stringify([
+    [0.01, 0.03], [5.62, 5.64], [99.98, 100], [99.99, 100.1], [999.9, 1001],
+    [999900, 1001000], [64240000, 64260000], [428800000, 429000000], [9999000000000, 10010000000000],
+  ]));
+  check("Jita calculations round to a valid market price", JSON.stringify(r.rounded) === "[100,108,108.1,12350000,1000000]");
+  check("rounding to a tie triggers one more tick", r.roundedTie.jitaTarget === 120 && r.roundedTie.target === 119.9);
 
   // sell: target = 100*1.2 = 120; delta = 120-130 = -10; impact = 100
   // net = 130*(1-0.06) = 122.2; margin = (122.2-100)/100*100 = 22.2

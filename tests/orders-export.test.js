@@ -85,8 +85,22 @@ const { run, check, summary } = require("./harness");
         r2.buyDataRow[12] === 50 && r2.buyMarkupFormula === undefined);
 
   check("sell markup formula references the global settings cell", r2.sellMarkupFormula.f === "$B$3");
-  check("sell target formula marks UP: ref*(1+markup/100)", r2.sellTargetFormula.f.includes("*(1+M6/100))"));
-  check("buy target formula marks DOWN: ref*(1-markup/100)", r2.buyTargetFormula.f.includes("*(1-M7/100))"));
+  const sell = r2.sellTargetFormula.f, buy = r2.buyTargetFormula.f;
+  const sellJita = "ROUND(I6*(100+M6),MIN(0,3-INT(LOG10(I6*(100+M6)))))/100";
+  const buyJita  = "ROUND(I7*(100-M7),MIN(0,3-INT(LOG10(I7*(100-M7)))))/100";
+  check("target blanks for missing Jita or nonpositive rounded markup prices",
+        sell.startsWith('IF(OR(I6="",I6<=0),"",IF(ROUND(I6*(100+M6),0)<=0,"",') &&
+        buy.startsWith('IF(OR(I7="",I7<=0),"",IF(ROUND(I7*(100-M7),0)<=0,"",'));
+  check("without competition the markup rounds to four significant digits with a one-cent tick floor",
+        sell.includes(`IF(OR(K6="",K6<=0),${sellJita},`) && buy.includes(`IF(OR(K7="",K7<=0),${buyJita},`));
+  const sellTick = "MAX(0,ROUNDUP(LOG10(ROUND(K6*100,0)),0)-4)";
+  const buyTick = "MAX(0,INT(LOG10(ROUND(K7*100,0)))-3)";
+  check("a sell uses the tick below a power of ten and blanks at the one-cent floor",
+        sell.includes(`IF(K6<=0.01,"",MIN(${sellJita},(ROUNDUP(ROUND(K6*100,0),-${sellTick})-10^${sellTick})/100)`));
+  check("a buy steps one full tick above the rounded-down rival",
+        buy.includes(`MAX(${buyJita},(ROUNDDOWN(ROUND(K7*100,0),-${buyTick})+10^${buyTick})/100)`));
+  check("target and next bid stay within the app's safe integer range in cents",
+        sell.includes(`${sellJita}>90071992547409`) && (buy.match(/>90071992547409/g) || []).length === 2);
   check("sell margin (known basis) references fee cells", r2.sellMarginFormula.f.includes("$D$3") && r2.sellMarginFormula.f.includes("$F$3"));
   // The sheet must blank the same cells the app blanks. deriveOrderRow suppresses
   // sell margin when there's no Jita ref or a non-positive avg cost, so the
@@ -94,7 +108,7 @@ const { run, check, summary } = require("./harness");
   // margin the app itself reports as n/a, or #DIV/0! on a zero basis.
   check("sell margin blanks when the Jita ref cell is empty", r2.sellMarginFormula.f.includes('I6=""'));
   check("sell margin blanks on a non-positive avg cost", r2.sellMarginFormula.f.includes("H6<=0"));
-  check("buy margin needs no cost basis, just the reference", r2.buyMarginFormula.f === 'IF(I7="","",(I7-G7)/I7*100)');
+  check("buy margin needs no cost basis, just a positive reference", r2.buyMarginFormula.f === 'IF(OR(I7="",I7<=0),"",(I7-G7)/I7*100)');
   check("no-basis sell gets a literal n/a, not a formula", r2.noBasisRow[16] === "n/a" && r2.noBasisMarginFormula === undefined);
   check("sell est. profit (known basis) is net proceeds minus avg cost, times qty remain",
         r2.sellEstProfitFormula.f === 'IF(OR(G6="",H6="",H6<=0,I6=""),"",((G6*(1-$D$3/100-$F$3/100))-H6)*E6)');
@@ -113,9 +127,9 @@ const { run, check, summary } = require("./harness");
   check("no-basis sell gets a literal n/a for proj. margin/profit too",
         r2.noBasisRow[18] === "n/a" && r2.noBasisRow[19] === "n/a" &&
         r2.noBasisProjMarginFormula === undefined && r2.noBasisProjProfitFormula === undefined);
-  check("vs Jita % formula is direction-agnostic (price vs ref)", r2.vsJitaFormula.f === 'IF(I6="","",(G6-I6)/I6*100)');
-  check("vs Best % formula references the best-offer column", r2.vsBestFormula.f === 'IF(K6="","",(G6-K6)/K6*100)');
-  check("delta formula is target minus price", r2.deltaFormula.f === 'IF(N6="","",N6-G6)');
+  check("vs Jita % formula is direction-agnostic (price vs ref)", r2.vsJitaFormula.f === 'IF(OR(I6="",I6<=0),"",(G6-I6)/I6*100)');
+  check("vs Best % formula references the best-offer column", r2.vsBestFormula.f === 'IF(OR(K6="",K6<=0),"",(G6-K6)/K6*100)');
+  check("delta formula rounds target minus price to cents", r2.deltaFormula.f === 'IF(N6="","",ROUND(N6-G6,2))');
   check("impact formula is abs(delta) times qty remain", r2.impactFormula.f === 'IF(O6="","",ABS(O6)*E6)');
   summary("orders-export");
 })();

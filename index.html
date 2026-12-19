@@ -180,6 +180,7 @@
     .copy-target b { overflow-wrap: anywhere }
     .copy-target.caution { color: var(--amber); background: #2c251b; border-color: #695433 }
     .action-cell .caution { color: var(--amber) }
+    .target-note span { display: block }
     .row-open { grid-area: more; display: grid; place-items: center; color: var(--dim); width: 38px; height: 44px; margin-left: -10px; border-radius: 5px }
     .order-footer { display: flex; justify-content: space-between; align-items: center; gap: 16px; font-size: 12px; color: var(--dim); padding-block: 18px }
     .legend { gap: 18px; flex-shrink: 0 }
@@ -377,6 +378,7 @@
       .order-row .signal { justify-content: flex-end; font-size: 13px; gap: 2px }
       .order-row .signal span { text-align: right; flex-basis: 100%; font-size: 15px }
       .order-row .copy-target { min-height: 46px; padding: 0 14px; font-size: 16px; gap: 8px; border-radius: 9px }
+      .order-row .target-note { display: flex; justify-content: space-between; flex-wrap: wrap; gap: 2px 8px; margin-top: 5px }
       .copy-target .copy-text { display: inline; order: -1; font-weight: 500; font-size: 14px; margin-right: auto }
       .copy-target svg { order: -2 }
       .copy-target.copied::after { order: -2 }
@@ -718,7 +720,7 @@
         <th class="col-num" data-sort-key="vsJita" onclick="setOrdersSort('vsJita')" title="Your current posted price vs the Jita reference, right now — (price − ref) / ref × 100. Positive = priced above Jita. No cost-basis needed, so this stays populated even when Margin % is n/a.">vs Jita %</th>
         <th class="col-num" data-sort-key="vsBest" onclick="setOrdersSort('vsBest')" title="Your price compared with the best rival sell or buy order at this station. Green means you lead, amber means a tie and red means a rival leads. Solo means no rival is listed. A dash means the book is unavailable or out of date. Only orders from characters loaded here can be excluded, so log in all your trading characters.">vs Best %<br><span id="orders-filter-vsbest" onclick="event.stopPropagation()"></span></th>
         <th class="col-num" title="Per-item markup % — blank uses the global rule">Markup %</th>
-        <th class="col-num" data-sort-key="target" onclick="setOrdersSort('target')" title="Ref × (1±markup). Click a value to copy it">Target</th>
+        <th class="col-num" data-sort-key="target" onclick="setOrdersSort('target')" title="Jita target adjusted by one tick past the best rival if needed. Click to copy.">Target</th>
         <th class="col-num" data-sort-key="delta" onclick="setOrdersSort('delta')" title="Target − your price: the amount to adjust your price by to hit Target. Click to copy">Δ Price</th>
         <th class="col-num" data-sort-key="impact" onclick="setOrdersSort('impact')" title="|Δ| × qty — how much ISK is at stake in repricing this order">Impact</th>
         <th class="col-num" data-sort-key="margin" onclick="setOrdersSort('margin')" title="Sells: net proceeds vs avg cost. Buys: % under Jita ref">Margin %</th>
@@ -770,7 +772,7 @@
              aria-describedby="markup-explanation markup-coverage"
              onchange="updatePricingField(this)" />
     </label>
-    <p id="markup-explanation">Sell targets add the markup to Jita. Buy targets subtract it. A custom item markup takes priority.</p>
+    <p id="markup-explanation">Sells add the markup to Jita. Buys subtract it. An item markup overrides this default. If that price ties or loses, Copy target goes one tick below the best sell or above the best buy at your station. Check your margin before copying.</p>
     <p id="markup-coverage"></p>
     <div class="fee-fields">
       <label class="panel-field" for="broker-fee">Broker fee (%)
@@ -2619,18 +2621,53 @@ function resolveMarkupPct(rules, typeId) {
 }
 
 
+// Market orders accept four significant figures, with a minimum tick of 0.01 ISK.
+function marketTickCents(cents) {
+  // log10 can round up one cent below a large power of ten.
+  const digits = String(Math.floor(cents)).length;
+  return 10 ** Math.max(0, digits - 4);
+}
+
+function markupPrice(ref, markupPct, buy) {
+  if (!(ref > 0) || !Number.isFinite(markupPct)) return null;
+  const cents = ref * (buy ? 100 - markupPct : 100 + markupPct);
+  if (!Number.isFinite(cents) || cents <= 0) return null;
+  const tick = marketTickCents(cents);
+  // Remove floating-point noise at half ticks before rounding once.
+  const rounded = Math.round(Number((cents / tick).toPrecision(14))) * tick;
+  return rounded > 0 && Number.isSafeInteger(rounded) ? rounded / 100 : null;
+}
+
+function beatRival(price, buy) {
+  // Move one cent first to pick the tick on the correct side of a boundary.
+  // At 1,000,000 ISK the adjacent prices are 999,900 and 1,001,000.
+  const cents = Math.round(price * 100) + (buy ? 1 : -1);
+  if (cents <= 0) return null;
+  const tick = marketTickCents(cents);
+  const next = (buy ? Math.ceil(cents / tick) : Math.floor(cents / tick)) * tick;
+  return Number.isSafeInteger(next) ? next / 100 : null;
+}
+
+
 // The one place margin math lives. Sell margins are net of broker fee + sales
 // tax against pooled avg cost; buy "margin" is distance under the reference
 // (no basis involved — a buy order is acquisition, not liquidation).
 function deriveOrderRow(order, basisEntry, ref, rules, fees, bestRef, bookReadable) {
   const markupPct = resolveMarkupPct(rules, order.type_id);
-  const m = markupPct / 100;
   const avgCost = basisEntry?.avgCost ?? null;
   const basisState = !basisEntry ? "unknown" : basisEntry.partial ? "partial" : "known";
 
-  const target = ref != null ? ref * (order.is_buy_order ? 1 - m : 1 + m) : null;
-  const delta  = target != null ? target - order.price : null;
+  const jitaTarget = markupPrice(ref, markupPct, order.is_buy_order);
+  const needsAdjustment = bookReadable && bestRef > 0 && jitaTarget != null &&
+    (order.is_buy_order ? jitaTarget <= bestRef : jitaTarget >= bestRef);
+  const target = needsAdjustment ? beatRival(bestRef, order.is_buy_order) : jitaTarget;
+  const delta  = target != null ? Math.round((target - order.price) * 100) / 100 : null;
   const impact = delta != null ? Math.abs(delta) * order.volume_remain : 0;
+  const afterFees = 1 - fees.brokerFee - fees.salesTax;
+  // Cost basis cancels out when comparing proceeds at two prices for the same units.
+  const adjustmentCost = needsAdjustment && target != null
+    ? Math.abs(target - jitaTarget) * order.volume_remain * (order.is_buy_order ? 1 : afterFees)
+    : null;
 
   let marginPct = null;
   let estProfit = null;
@@ -2639,13 +2676,14 @@ function deriveOrderRow(order, basisEntry, ref, rules, fees, bestRef, bookReadab
   if (order.is_buy_order) {
     if (ref != null && ref > 0) marginPct = (ref - order.price) / ref * 100;
   } else if (ref != null && basisState === "known" && avgCost != null && avgCost > 0) {
-    const afterFees = 1 - fees.brokerFee - fees.salesTax;
     const profitPerUnit = order.price * afterFees - avgCost;
-    const profitAtTarget = target * afterFees - avgCost;
     marginPct = profitPerUnit / avgCost * 100;
     estProfit = profitPerUnit * order.volume_remain;
-    projMarginPct = profitAtTarget / avgCost * 100;
-    projEstProfit = profitAtTarget * order.volume_remain;
+    if (target != null) {
+      const profitAtTarget = target * afterFees - avgCost;
+      projMarginPct = profitAtTarget / avgCost * 100;
+      projEstProfit = profitAtTarget * order.volume_remain;
+    }
   }
 
   // Current price vs Jita reference — direction-agnostic, needs no cost basis,
@@ -2664,7 +2702,7 @@ function deriveOrderRow(order, basisEntry, ref, rules, fees, bestRef, bookReadab
     :                            "winning";
   const isSolo = vsBestState === "solo";
 
-  return { target, delta, impact, marginPct, estProfit, projMarginPct, projEstProfit,
+  return { jitaTarget, target, adjustmentCost, delta, impact, marginPct, estProfit, projMarginPct, projEstProfit,
            vsJitaPct, vsBestPct, vsBestState, isSolo, avgCost, basisState, markupPct };
 }
 
@@ -2885,15 +2923,22 @@ function signal(r) {
   }[r.vsBestState];
   const pct = Math.abs(r.vsBestPct);
   const gap = r.vsBestPct == null ? "" : pct > 0 && pct < 0.05 ? "<0.1%" : pct.toFixed(1) + "%";
-  // Compare the price the user would actually paste, including cent rounding.
-  const target = Number(copyValue(r.target));
   let warning = "";
-  if (Number.isFinite(target) && target > 0 && r.bestRef != null) {
-    if (target === r.bestRef) warning = "Ties best rival";
-    else if (r.o.is_buy_order ? target < r.bestRef : target > r.bestRef)
-      warning = r.o.is_buy_order ? "Still below rival" : "Still above rival";
-  }
+  if (r.vsBestState === "unreadable") warning = "Rival unknown";
+  else if (r.projEstProfit < 0) warning = "Loss after fees";
+  else if (r.adjustmentCost != null) warning = r.o.is_buy_order ? "Higher buy cost" : "Lower profit";
   return { label, gap, warning };
+}
+
+function targetNote(r, warning) {
+  if (!warning) return "";
+  const jita = r.adjustmentCost == null ? "" : `<span>Jita target ${isk(r.jitaTarget)}</span>`;
+  return `<small class="target-note"><span class="caution">${warning}</span>${jita}</small>`;
+}
+
+function unavailableTarget(r) {
+  if (r.ref == null) return "No Jita price";
+  return r.jitaTarget == null ? "Check markup" : "No better price";
 }
 
 function priceScale(r) {
@@ -2915,7 +2960,7 @@ function priceScale(r) {
 function queueRow(r, index, split) {
   const o = r.o, name = escHtml(itemName(o)), station = escHtml(stationName(o));
   const pilot = escHtml(o.characterName), side = o.is_buy_order ? "Buy" : "Sell";
-  const { label, gap, warning } = signal(r);
+  const { label, gap, warning: caution } = signal(r);
   const stateIcon = { beaten: o.is_buy_order ? "up" : "down", winning: "tick",
     tied: "equal", solo: "dash", unreadable: "info" }[r.vsBestState];
   const badge = r.basisState === "partial" ? "Partial cost" :
@@ -2925,14 +2970,12 @@ function queueRow(r, index, split) {
   const margin = r.projMarginPct == null ? "" : r.projMarginPct.toFixed(1) + "% margin";
   const active = split && selectedKey === orderKey(o);
   const target = Number(copyValue(r.target));
-  const unknown = r.vsBestState === "unreadable";
-  const caution = warning || (unknown ? "Rival unknown" : "");
   const targetButton = Number.isFinite(target) && target > 0
     ? `<button class="copy-target${caution ? " caution" : ""}" data-copy="${target}" data-label="${name}"
          aria-label="Copy target for ${name}, ${isk(target)} ISK${caution ? ", " + caution : ""}">
          <span class="copy-text">Copy target</span><b>${isk(target)}</b>${icon("copy")}
-       </button>${caution ? `<small class="caution">${caution}</small>` : ""}`
-    : `<button class="btn review-target" data-action="details">${r.target == null ? "No target" : "Check markup"}</button>`;
+       </button>${targetNote(r, caution)}`
+    : `<button class="btn review-target" data-action="details">${unavailableTarget(r)}</button>`;
   return `<article class="order-grid order-row${active ? " selected" : ""}" data-index="${index}">
     <div class="identity">
       ${itemImage(o)}
@@ -3102,20 +3145,25 @@ function detailChart(r, target) {
 }
 
 function detailComparison(r, target) {
-  if (target == null) return r.ref == null
-    ? "No Jita reference. Refresh orders to check again."
-    : "Adjust the markup for a positive target price.";
+  if (target == null) {
+    if (r.ref == null) return "No Jita reference. Refresh orders to check again.";
+    if (r.jitaTarget == null) return "Adjust the markup for a valid target price.";
+    return "No valid price can beat this rival.";
+  }
   if (r.vsBestState === "unreadable") return "Competition unknown. Refresh to check this market.";
   if (r.isSolo) return "No other orders on this side at this station.";
   const difference = target - r.bestRef;
-  if (difference === 0) return "Your target matches the best rival.";
   const side = difference > 0 ? "above" : "below";
+  if (r.adjustmentCost != null) {
+    const effect = r.o.is_buy_order ? "more to buy" : "less profit after fees";
+    return `One tick (${isk(Math.abs(difference))} ISK) ${side} the best rival. Compared with your Jita target, that’s ${isk(r.adjustmentCost)} ISK ${effect} across the remaining quantity.`;
+  }
   return `Your target is ${isk(Math.abs(difference))} ISK ${side} the best rival.`;
 }
 
 function orderDetailsHtml(r, index, count, rules, fees) {
   const o = r.o;
-  const { label, gap, warning } = signal(r);
+  const { label, gap, warning: caution } = signal(r);
   const price = Number(copyValue(r.target));
   const target = Number.isFinite(price) && price > 0 ? price : null;
   const override = rules.perItem[o.type_id];
@@ -3125,7 +3173,6 @@ function orderDetailsHtml(r, index, count, rules, fees) {
   const margin = n => Number.isFinite(n) ? n.toFixed(1) + "%" : "—";
   const amount = n => Number.isFinite(n) ? (n > 0 ? "+" : "") + fmtIskSigned(n) : "—";
   const metric = (name, value, tone = "") => `<div><small>${name}</small><b class="${tone}">${value}</b></div>`;
-  const caution = warning || (r.vsBestState === "unreadable" ? "Rival unknown" : "");
   const tone = target == null || caution ? "caution" : r.bestRef == null ? "muted" : "ahead";
   const change = Number.isFinite(r.delta) ? Number(copyValue(r.delta)) : null;
   const cost = r.avgCost == null ? "Unknown"
@@ -3150,7 +3197,7 @@ function orderDetailsHtml(r, index, count, rules, fees) {
         <span class="detail-status ${r.vsBestState}">${escHtml(label)} ${escHtml(gap)}</span>
       </div>
       ${detailChart(r, target)}
-      <div class="detail-note ${tone}">${icon(tone === "ahead" ? "tick" : tone === "caution" ? "warn" : "info")}${detailComparison(r, target)}${warning && target != null && r.bestRef != null ? " Lower the markup to compete." : ""}</div>
+      <div class="detail-note ${tone}">${icon(tone === "ahead" ? "tick" : tone === "caution" ? "warn" : "info")}${detailComparison(r, target)}${r.projEstProfit < 0 ? " Selling at this price would incur a loss after fees." : ""}</div>
     </div>
     <div class="detail-specs">
       <div class="detail-pair"><span class="muted">Jita reference</span>${isk(r.ref)}</div>
@@ -3162,6 +3209,7 @@ function orderDetailsHtml(r, index, count, rules, fees) {
           ${override == null ? "" : `<button class="btn plain" type="button" data-action="reset-markup" title="Use global markup of ${escHtml(rules.globalPct)}%">Reset</button>`}
         </div>
       </form>
+      ${r.jitaTarget != null && r.jitaTarget !== target ? `<div class="detail-pair"><span class="muted">Jita target</span>${isk(r.jitaTarget)}</div>` : ""}
       <div class="detail-pair"><span class="muted">Average cost${basisNote ? ` · ${basisNote}` : ""}</span>${cost}</div>
       ${o.is_buy_order ? "" : `<div class="detail-pair"><span class="muted">Broker fee + sales tax</span>${rate(fees.brokerFee * 100)} + ${rate(fees.salesTax * 100)}</div>`}
       ${change == null || target == null ? "" : `<div class="detail-pair"><span class="muted">Price change per unit</span>
@@ -3790,6 +3838,7 @@ function buildOrdersExportPlan(rows, rules, fees, typeNames, locationNames) {
     "Your Price", "Avg Cost", "Jita Ref", "vs Jita %", "Best Rival Offer", "vs Best %", "Markup %",
     "Target", "Delta", "Impact", "Margin %", "Est. Profit", "Proj. Margin %", "Proj. Profit"];
 
+  const maxPrice = Math.floor(Number.MAX_SAFE_INTEGER / 100);
   const formulas = [];
 
   rows.forEach((row, i) => {
@@ -3818,16 +3867,32 @@ function buildOrdersExportPlan(rows, rules, fees, typeNames, locationNames) {
           M = xlsxAddr(r, 12), N = xlsxAddr(r, 13), O = xlsxAddr(r, 14), E = xlsxAddr(r, 4);
 
     if (!hasOverride) formulas.push({ r, c: 12, f: globalMarkupAddr });
-    formulas.push({ r, c: 9,  f: `IF(${I}="","",(${G}-${I})/${I}*100)` });
-    formulas.push({ r, c: 11, f: `IF(${K}="","",(${G}-${K})/${K}*100)` });
-    formulas.push({ r, c: 13, f: o.is_buy_order
-      ? `IF(${I}="","",${I}*(1-${M}/100))`
-      : `IF(${I}="","",${I}*(1+${M}/100))` });
-    formulas.push({ r, c: 14, f: `IF(${N}="","",${N}-${G})` });
+    const noJita = `OR(${I}="",${I}<=0)`, noRival = `OR(${K}="",${K}<=0)`;
+    formulas.push({ r, c: 9,  f: `IF(${noJita},"",(${G}-${I})/${I}*100)` });
+    formulas.push({ r, c: 11, f: `IF(${noRival},"",(${G}-${K})/${K}*100)` });
+    // Keep four significant digits, down to whole cents, then convert back to ISK.
+    const base = `${I}*(100${o.is_buy_order ? "-" : "+"}${M})`;
+    const jita = `ROUND(${base},MIN(0,3-INT(LOG10(${base}))))/100`;
+    // A sell uses the smaller tick at powers of ten (99.99 below 100).
+    // Move a full tick after rounding toward the losing side, since sheets
+    // can lose a one-cent adjustment at very large rival prices.
+    const rival = `ROUND(${K}*100,0)`;
+    const exponent = o.is_buy_order
+      ? `MAX(0,INT(LOG10(${rival}))-3)`
+      : `MAX(0,ROUNDUP(LOG10(${rival}),0)-4)`;
+    const next = o.is_buy_order
+      ? `(ROUNDDOWN(${rival},-${exponent})+10^${exponent})/100`
+      : `(ROUNDUP(${rival},-${exponent})-10^${exponent})/100`;
+    const competitive = o.is_buy_order
+      ? `IF(${next}>${maxPrice},"",MAX(${jita},${next}))`
+      : `IF(${K}<=0.01,"",MIN(${jita},${next}))`;
+    formulas.push({ r, c: 13,
+      f: `IF(${noJita},"",IF(ROUND(${base},0)<=0,"",IF(${jita}>${maxPrice},"",IF(${noRival},${jita},${competitive}))))` });
+    formulas.push({ r, c: 14, f: `IF(${N}="","",ROUND(${N}-${G},2))` });
     formulas.push({ r, c: 15, f: `IF(${O}="","",ABS(${O})*${E})` });
 
     if (o.is_buy_order) {
-      formulas.push({ r, c: 16, f: `IF(${I}="","",(${I}-${G})/${I}*100)` });
+      formulas.push({ r, c: 16, f: `IF(${noJita},"",(${I}-${G})/${I}*100)` });
       // Leave the three sell-only metrics blank for buy orders.
     } else if (row.basisState === "known") {
       // Guard the Jita Ref cell and a non-positive avg cost too, so the sheet
@@ -4074,11 +4139,10 @@ function renderOrdersTable() {
       : vsBestRounded ? ` title="${r.vsBestState === "beaten" ? "Behind" : "Ahead of"} the best rival offer by ${escHtml(Math.abs(r.vsBestPct).toPrecision(2))}%"`
       : "";
     const copyCell = (v, target = false) => {
-      if (v == null || !Number.isFinite(v)) return "—";
-      const warning = target ? (r.vsBestState === "unreadable" ? "Rival unknown" : signal(r).warning) : "";
-      if (target && Number(copyValue(v)) <= 0) return "Check markup";
+      if (!Number.isFinite(v)) return target ? unavailableTarget(r) : "—";
+      const warning = target ? signal(r).warning : "";
       return `<button class="${target ? "target-value" : ""}${warning ? " caution" : ""}"
-        title="Copy ${target ? "target" : "price change"}" onclick="copyOrderPrice(${copyValue(v)}, this)">${isk(v)}</button>${warning ? `<br><small class="caution">${warning}</small>` : ""}`;
+        title="Copy ${target ? "target" : "price change"}${warning ? ", " + warning : ""}" onclick="copyOrderPrice(${copyValue(v)}, this)">${isk(v)}</button>${targetNote(r, warning)}`;
     };
     return `<tr>
       <td class="pilot-cell">${escHtml(o.characterName)}</td>
