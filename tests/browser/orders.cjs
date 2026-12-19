@@ -13,19 +13,20 @@ const names = {
   [station]: "Amarr VIII (Oris) - Emperor Family Academy",
   22456: "Sabre", 29984: "Tengu", 34: "Tritanium",
   35: "Pyerite", 36: "Mexallon", 11399: "Morphite",
+  999001: "Arch Angel EMP M",
 };
 const order = (order_id, type_id, price, is_buy_order = false) => ({
   order_id, type_id, price, is_buy_order, location_id: station,
   region_id: 10000043, volume_remain: 12, volume_total: 14,
 });
 const pilots = {
-  11: [order(1, 22456, 65900000), order(2, 34, 5.90), order(3, 35, 19.02)],
+  11: [order(1, 22456, 65900000), order(2, 34, 5.90), order(3, 35, 19.02), order(8, 999001, 6900)],
   22: [order(4, 29984, 413200000, true), order(5, 34, 6), order(6, 36, 55.2, true), order(7, 11399, 63500)],
 };
-const jita = { 22456: 54000000, 29984: 540000000, 34: 4.5, 35: 16.5, 36: 68, 11399: 51400 };
+const jita = { 22456: 54000000, 29984: 540000000, 34: 4.5, 35: 16.5, 36: 68, 11399: 51400, 999001: 1165 };
 const rivals = [
   order(101, 22456, 64250000), order(102, 29984, 428900000, true),
-  order(103, 35, 19.02), order(104, 36, 51.14, true),
+  order(103, 35, 19.02), order(104, 36, 51.14, true), order(105, 999001, 6897),
 ];
 // Morphite is absent from the public feed. Both Tritanium listings are ours.
 const book = [...pilots[11], ...pilots[22].filter(o => o.type_id !== 11399), ...rivals];
@@ -88,12 +89,15 @@ async function assertFits(page, label) {
 }
 
 async function checkFilters(page, rows) {
-  const counts = { all: 7, winning: 1, tied: 1, solo: 2, unreadable: 1, beaten: 2 };
+  const counts = { all: 8, winning: 1, tied: 1, solo: 2, unreadable: 1, beaten: 3 };
   for (const [status, expected] of Object.entries(counts)) {
     await page.locator('[data-status="' + status + '"]:visible').first().click();
     assert.equal(await rows.count(), expected, status);
     if (status === "solo") assert.equal(await rows.filter({ hasText: "Tritanium" }).count(), 2);
-    if (status === "unreadable") assert.match(await rows.innerText(), /Morphite/);
+    if (status === "unreadable") {
+      assert.match(await rows.innerText(), /Morphite/);
+      assert.equal(await rows.locator("[data-copy]").count(), 0, "an unreadable book cannot confirm a solo order");
+    }
   }
   await page.fill("#order-search", "SaBrE");
   assert.equal(await rows.count(), 1);
@@ -106,8 +110,25 @@ async function checkFilters(page, rows) {
   await page.click('[data-status="solo"]');
   await page.selectOption("#orders-filter-character select", "11");
   assert.equal(await rows.count(), 1, "a filtered-out alt is still excluded from rival prices");
+  await rows.locator(".copy-target").click();
+  assert.equal(await page.evaluate(() => window.copied), "5.4", "solo sell uses 4.50 Jita plus 20%");
   await page.selectOption("#orders-filter-character select", "");
   await page.click('[data-status="beaten"]');
+}
+
+async function checkArchAngel(page, rows) {
+  const ammo = rows.filter({ hasText: "Arch Angel EMP M" });
+  assert.match(await ammo.locator(".mine").innerText(), /6,900/);
+  assert.match(await ammo.locator(".rival").innerText(), /6,897/);
+  assert.doesNotMatch(await ammo.innerText(), /Lower profit/);
+  await ammo.locator(".copy-target").click();
+  assert.equal(await page.evaluate(() => window.copied), "6896", "undercut by one tick even when Jita is much cheaper");
+  await ammo.locator(".row-open").click();
+  const details = page.locator("#order-details");
+  assert.match(await details.innerText(), /Jita target\s+1,398/);
+  assert.equal(await details.locator(".detail-copy").getAttribute("data-copy"), "6896");
+  assert.equal(await details.locator('[data-copy="-4"]').count(), 1, "the adjustment is relative to the current listing");
+  await details.locator('[data-action="close"]:visible').first().click();
 }
 
 async function checkCopy(page, sabre, tengu) {
@@ -120,14 +141,14 @@ async function checkCopy(page, sabre, tengu) {
   assert.equal(await page.evaluate(() => window.copied), "64240000");
   assert.match(await copy.innerText(), /64,240,000/);
   await page.evaluate(() => { window.rejectCopy = true; });
-  await tengu.locator('[data-copy="432000000"]').click();
+  await tengu.locator('[data-copy="429000000"]').click();
   await page.locator("#manual-price").waitFor();
-  assert.equal(await page.inputValue("#manual-price"), "432000000");
+  assert.equal(await page.inputValue("#manual-price"), "429000000");
   assert.equal(await page.evaluate(() => window.copied), "64240000", "failed write keeps previous clipboard");
   await page.evaluate(() => { window.rejectCopy = false; });
   await page.click('[data-action="retry-copy"]');
   await page.locator("#copy-fallback").waitFor({ state: "hidden" });
-  assert.equal(await page.evaluate(() => window.copied), "432000000");
+  assert.equal(await page.evaluate(() => window.copied), "429000000");
   await page.evaluate(() => { window.rejectCopy = true; });
   await copy.click();
   await page.locator("#manual-price").waitFor();
@@ -155,10 +176,11 @@ async function checkDetails(page, sabre) {
   await page.locator("#cost-basis-modal-body").waitFor({ state: "hidden" });
   await details.locator("#detail-markup").fill("18");
   await details.locator('#detail-pricing button[type="submit"]').click();
-  await details.locator('[data-copy="63720000"]').waitFor();
+  assert.match(await details.innerText(), /Jita target\s+63,720,000/);
+  assert.equal(await details.locator(".detail-copy").getAttribute("data-copy"), "64240000", "markup changes only the benchmark");
   assert.doesNotMatch(await details.innerText(), /less profit|64,800,000/);
   await details.locator('[data-action="close"]:visible').first().click();
-  await sabre.locator('[data-copy="63720000"]').waitFor();
+  await sabre.locator('[data-copy="64240000"]').waitFor();
   assert.doesNotMatch(await sabre.innerText(), /Lower profit/);
 }
 
@@ -169,10 +191,12 @@ async function checkBuyAdjustment(page, tengu) {
   await details.locator('#detail-pricing button[type="submit"]').click();
   assert.match(await details.innerText(), /288,000,000 ISK more/);
   assert.match(await details.innerText(), /Jita target\s+405,000,000/);
+  assert.match(await details.locator(".detail-copy").getAttribute("aria-label"), /Higher buy cost/);
   await details.locator(".detail-copy").click();
   assert.equal(await page.evaluate(() => window.copied), "429000000", "one bid tick above 428,900,000");
   await details.locator('[data-action="reset-markup"]').click();
-  await details.locator('[data-copy="432000000"]').waitFor();
+  assert.match(await details.innerText(), /Jita target\s+432,000,000/);
+  assert.equal(await details.locator(".detail-copy").getAttribute("data-copy"), "429000000");
   await details.locator('[data-action="close"]:visible').first().click();
   assert.doesNotMatch(await tengu.innerText(), /Higher buy cost/);
 }
@@ -231,11 +255,12 @@ async function exercise(browser, width) {
   const tengu = rows.filter({ hasText: "Tengu" });
   await sabre.waitFor();
   await page.waitForFunction(() => !document.querySelector("#orders-refresh-btn").disabled);
-  assert.equal(await rows.count(), 2, "starts with beaten orders only");
+  assert.equal(await rows.count(), 3, "starts with beaten orders only");
   assert.match(await sabre.innerText(), /Undercut/i);
   assert.match(await tengu.innerText(), /Outbid/i);
   await assertFits(page, "Focus");
   if (!mobile) await checkFilters(page, rows);
+  await checkArchAngel(page, rows);
   await checkCopy(page, sabre, tengu);
   await checkDetails(page, sabre);
   await checkBuyAdjustment(page, tengu);
@@ -245,6 +270,10 @@ async function exercise(browser, width) {
     await page.click("#filter-toggle");
     await page.selectOption("#mobile-competition", "solo");
     assert.equal(await rows.count(), 2);
+    assert.equal(await rows.locator('[data-copy="5.4"]').count(), 2);
+    await page.selectOption("#mobile-competition", "unreadable");
+    assert.match(await rows.innerText(), /Morphite/);
+    assert.equal(await rows.locator("[data-copy]").count(), 0);
     await page.selectOption("#mobile-competition", "beaten");
   }
   const tableButton = page.locator('[data-view="table"]:visible').first();
@@ -253,7 +282,11 @@ async function exercise(browser, width) {
   await page.locator("#orders-table").waitFor();
   const row = page.locator("#orders-tbody tr").filter({ hasText: "Sabre" });
   assert.equal(await row.locator("td").count(), 17, "advanced view retains all columns");
-  assert.match(await row.innerText(), /63,720,000/);
+  assert.equal(await row.locator(".target-value").innerText(), "64,240,000");
+  const tableRows = page.locator("#orders-tbody tr");
+  assert.equal(await tableRows.filter({ hasText: "Morphite" }).locator(".target-value").count(), 0);
+  await tableRows.filter({ hasText: "Arch Angel EMP M" }).locator(".target-value").click();
+  assert.equal(await page.evaluate(() => window.copied), "6896", "table copies the same price as Focus and Details");
   await assertFits(page, "Table");
   const pyerite = page.locator("#orders-tbody tr").filter({ hasText: "Pyerite" });
   await pyerite.locator(".target-value").click();
@@ -270,7 +303,7 @@ async function exercise(browser, width) {
     await page.getByRole("button", { name: "All columns", exact: true }).click();
     assert.equal(await row.locator("td:visible").count(), 17);
     await page.click('[data-status="beaten"]');
-    assert.equal(await page.locator("#orders-tbody tr").count(), 2);
+    assert.equal(await tableRows.count(), 3);
     const download = page.waitForEvent("download");
     await page.click("#orders-export-btn");
     const file = await download;
@@ -284,7 +317,8 @@ async function exercise(browser, width) {
                formula: ws.N6.f };
     }, workbook);
     assert.equal(result.history, true);
-    assert.equal(result.orders, 7, "export includes orders outside the current filter");
+    assert.equal(result.orders, 8, "export includes orders outside the current filter");
+    assert.match(result.formula, /K6/, "export uses the best rival");
     assert.match(result.formula, /I6.*M6/, "live target formula preserved");
   }
   assert.deepEqual(errors, []);

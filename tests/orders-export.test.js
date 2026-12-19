@@ -34,6 +34,8 @@ const { run, check, summary } = require("./harness");
       { o: sell, ref: 100, bestRef: 105, avgCost: 100, basisState: "known" },
       { o: buy,  ref: 100, bestRef: null, avgCost: null, basisState: "unknown" },
       { o: noBasisSell, ref: 100, bestRef: null, avgCost: null, basisState: "unknown" },
+      { o: sell, ref: 100, bestRef: 105, avgCost: 100, basisState: "known", vsBestState: "unreadable" },
+      { o: sell, ref: null, bestRef: 105, avgCost: 100, basisState: "known", vsBestState: "beaten" },
     ];
 
     const plan = buildOrdersExportPlan(rows, rules, fees, typeNames, locNames);
@@ -50,6 +52,9 @@ const { run, check, summary } = require("./harness");
       buyMarkupFormula: byCell(6, 12),
       sellTargetFormula: byCell(5, 13),
       buyTargetFormula: byCell(6, 13),
+      unreadableRival: plan.aoa[8][10],
+      unreadableTargetFormula: byCell(8, 13),
+      noRefProjProfitFormula: byCell(9, 19),
       sellMarginFormula: byCell(5, 16),
       buyMarginFormula: byCell(6, 16),
       noBasisMarginFormula: byCell(7, 16),
@@ -88,17 +93,22 @@ const { run, check, summary } = require("./harness");
   const sell = r2.sellTargetFormula.f, buy = r2.buyTargetFormula.f;
   const sellJita = "ROUND(I6*(100+M6),MIN(0,3-INT(LOG10(I6*(100+M6)))))/100";
   const buyJita  = "ROUND(I7*(100-M7),MIN(0,3-INT(LOG10(I7*(100-M7)))))/100";
-  check("target blanks for missing Jita or nonpositive rounded markup prices",
-        sell.startsWith('IF(OR(I6="",I6<=0),"",IF(ROUND(I6*(100+M6),0)<=0,"",') &&
-        buy.startsWith('IF(OR(I7="",I7<=0),"",IF(ROUND(I7*(100-M7),0)<=0,"",'));
+  check("only the solo branch depends on a positive marked-up Jita reference",
+        sell.startsWith('IF(OR(K6="",K6<=0),IF(OR(I6="",I6<=0),"",IF(ROUND(I6*(100+M6),0)<=0,"",') &&
+        buy.startsWith('IF(OR(K7="",K7<=0),IF(OR(I7="",I7<=0),"",IF(ROUND(I7*(100-M7),0)<=0,"",'));
   check("without competition the markup rounds to four significant digits with a one-cent tick floor",
-        sell.includes(`IF(OR(K6="",K6<=0),${sellJita},`) && buy.includes(`IF(OR(K7="",K7<=0),${buyJita},`));
+        sell.includes(`"",${sellJita}))),`) && buy.includes(`"",${buyJita}))),`));
   const sellTick = "MAX(0,ROUNDUP(LOG10(ROUND(K6*100,0)),0)-4)";
   const buyTick = "MAX(0,INT(LOG10(ROUND(K7*100,0)))-3)";
-  check("a sell uses the tick below a power of ten and blanks at the one-cent floor",
-        sell.includes(`IF(K6<=0.01,"",MIN(${sellJita},(ROUNDUP(ROUND(K6*100,0),-${sellTick})-10^${sellTick})/100)`));
-  check("a buy steps one full tick above the rounded-down rival",
-        buy.includes(`MAX(${buyJita},(ROUNDDOWN(ROUND(K7*100,0),-${buyTick})+10^${buyTick})/100)`));
+  check("a sell steps one tick below the rival and blanks at the one-cent floor or beyond safe cents",
+        sell.endsWith(`,IF(OR(K6<=0.01,K6>90071992547409),"",(ROUNDUP(ROUND(K6*100,0),-${sellTick})-10^${sellTick})/100))`));
+  const nextBid = `(ROUNDDOWN(ROUND(K7*100,0),-${buyTick})+10^${buyTick})/100`;
+  check("a buy steps one full tick above the rival regardless of Jita",
+        buy.endsWith(`,IF(${nextBid}>90071992547409,"",${nextBid}))`));
+  check("an unreadable market suppresses stale rivals and the Jita fallback",
+        r2.unreadableRival === "" && r2.unreadableTargetFormula.f.startsWith('IF(OR(K9="",K9<=0),"",'));
+  check("a sell with a rival can project profit even with no Jita reference",
+        r2.noRefProjProfitFormula.f.includes('N10=""') && !r2.noRefProjProfitFormula.f.includes('I10'));
   check("target and next bid stay within the app's safe integer range in cents",
         sell.includes(`${sellJita}>90071992547409`) && (buy.match(/>90071992547409/g) || []).length === 2);
   check("sell margin (known basis) references fee cells", r2.sellMarginFormula.f.includes("$D$3") && r2.sellMarginFormula.f.includes("$F$3"));
@@ -114,9 +124,7 @@ const { run, check, summary } = require("./harness");
         r2.sellEstProfitFormula.f === 'IF(OR(G6="",H6="",H6<=0,I6=""),"",((G6*(1-$D$3/100-$F$3/100))-H6)*E6)');
   check("buy orders get no est. profit — nothing has been sold", r2.buyEstProfitFormula === undefined && r2.buyDataRow[17] === "");
   check("no-basis sell gets a literal n/a for est. profit too", r2.noBasisRow[17] === "n/a" && r2.noBasisEstProfitFormula === undefined);
-  // Proj. Margin/Profit use Target (N) in place of Your Price (G) — same fee
-  // cells, same H guards, no separate ref guard since N is already blank
-  // whenever the ref is.
+  // Projections use Target (N) even if a rival is the only price source.
   check("sell proj. margin (known basis) uses Target instead of Your Price",
         r2.sellProjMarginFormula.f === 'IF(OR(N6="",H6="",H6<=0),"",((N6*(1-$D$3/100-$F$3/100))-H6)/H6*100)');
   check("sell proj. profit (known basis) uses Target instead of Your Price",

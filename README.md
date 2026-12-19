@@ -8,7 +8,7 @@ A standalone market-order manager for EVE Online. Single-file, no build step, no
 - Shows every active market order for each logged-in character, including your price, weighted-average cost, Jita reference, best rival at your station and a competitive target price.
 - Click Avg Cost to see the contributing purchases or the imported average used when purchase records are missing.
 - Compare current margin and profit with projected values at your target price.
-- Exports everything to a real Excel workbook — with live formulas, not a static snapshot. Edit the Global Markup %, Broker Fee %, or Sales Tax % cells in Excel and every row recalculates.
+- Exports an Excel workbook with live formulas. Edit the rival price to recalculate a competitive target, change the markup to reprice solo orders, or adjust fees to update projected profits.
 
 ## Hard constraint
 
@@ -53,11 +53,11 @@ Item thumbnails use the [EVE Image Server](https://developers.eveonline.com/docs
 
 ### How Copy target works
 
-The **Jita target** adds your markup to the Jita reference for sells and subtracts it for buys, rounded to the nearest [valid EVE price](https://www.eveonline.com/news/view/broker-relations). If that price already beats the best rival at your station, Copy target keeps it. Otherwise the app undercuts the lowest competing sell by one tick or bids one tick above the highest competing buy.
+**Copy target** always goes one [valid EVE price tick](https://www.eveonline.com/news/view/broker-relations) below the lowest rival sell or above the highest rival buy at the same station. For example, if your Arch Angel EMP M sell order is 6,900 ISK and your best rival is at 6,897, the button copies **6,896** even if your Jita target is 1,398.
 
-For example, a Jita sell target of 64,800,000 ISK loses to a rival at 64,250,000. The button copies **64,240,000**. An amber warning shows the original Jita target alongside the adjusted price. Details shows the reduction in profit after fees or the additional purchase cost across all remaining units. Delta, impact, projected profit and the Excel formulas use the copy price.
+Only **solo** orders use the Jita target as their copy price. Sells add your markup to the Jita reference and buys subtract it, rounded to the nearest valid tick. With rivals, the Jita target serves as a benchmark. An amber warning flags lower profit or higher purchase cost, and Details shows the difference across the remaining units. Delta, impact, projected profit and the Excel formulas all use the copy price.
 
-Solo orders keep the Jita target. When the station book is incomplete, **Rival unknown** warns that the app cannot verify the target against competitors. If the Jita reference is missing, the markup produces an invalid price, or a rival sell is already at 0.01 ISK, there is no price to copy. Refresh before repricing if the market may have changed.
+If Jita is unavailable, orders with rivals still have a copy price. **Rival unknown** means the station book is incomplete. Refresh to check the competition before copying. The app also withholds the copy price when a solo order has no valid Jita target or the best rival sell is already at the 0.01 ISK minimum.
 
 ## The "vs Best %" column
 
@@ -77,7 +77,7 @@ Access-restricted citadels require `esi-markets.structure_markets.v1`. The app t
 
 ## Projected margin and profit
 
-For a sell order, **Proj. Margin %** and **Proj. Profit** show what you would earn at **Target** after broker fees and sales tax. Profit covers the remaining quantity. Change the global markup or an item's override to compare outcomes against today's posted price. Both columns are sortable and recalculate in the exported workbook. They stay blank in the app for buys, missing Jita references and unusable cost estimates.
+For a sell order, **Proj. Margin %** and **Proj. Profit** show what you would earn at **Target** after broker fees and sales tax. Profit covers the remaining quantity. Both columns are sortable and recalculate in the exported workbook. They stay blank in the app for buys, unavailable targets and unusable cost estimates.
 
 ## Filtering the table
 

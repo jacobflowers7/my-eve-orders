@@ -16,12 +16,12 @@ const { run, check, summary } = require("./harness");
     return {
       globalPct:   resolveMarkupPct(rules, 34),
       overridePct: resolveMarkupPct(rules, 35),
-      sellRow:  deriveOrderRow(sell, basis, 100, rules, fees),
-      buyRow:   deriveOrderRow(buy,  basis, 100, rules, fees),
-      partial:  deriveOrderRow(sell, { ...basis, partial: true }, 100, rules, fees),
-      unknown:  deriveOrderRow(sell, undefined, 100, rules, fees),
-      noRef:    deriveOrderRow(sell, basis, null, rules, fees),
-      zeroFees: deriveOrderRow(sell, basis, 100, rules, { brokerFee: 0, salesTax: 0 }),
+      sellRow:  deriveOrderRow(sell, basis, 100, rules, fees, null, true),
+      buyRow:   deriveOrderRow(buy,  basis, 100, rules, fees, null, true),
+      partial:  deriveOrderRow(sell, { ...basis, partial: true }, 100, rules, fees, null, true),
+      unknown:  deriveOrderRow(sell, undefined, 100, rules, fees, null, true),
+      noRef:    deriveOrderRow(sell, basis, null, rules, fees, null, true),
+      zeroFees: deriveOrderRow(sell, basis, 100, rules, { brokerFee: 0, salesTax: 0 }, null, true),
       belowRef: deriveOrderRow({ ...sell, price: 90 }, basis, 100, rules, fees),
       // Rival pricing changes the target without changing the Jita reference.
       // It is the best RIVAL offer: our own orders are filtered out upstream,
@@ -42,6 +42,10 @@ const { run, check, summary } = require("./harness");
       noJita:     deriveOrderRow(sell, basis, null, rules, fees, 110, true),
       invalid:    deriveOrderRow(buy, basis, 100, { ...rules, globalPct: 100 }, fees, 90, true),
       competitiveBuy: deriveOrderRow(buy, basis, 100, rules, fees, 75, true),
+      archAngel: deriveOrderRow({ ...sell, price: 6900 }, basis, 1165, rules, fees, 6897, true),
+      noBenchmarkBid: deriveOrderRow(buy, null, null, rules, fees, 99.99, true),
+      equalBenchmark: deriveOrderRow(sell, basis, 100, rules, fees, 120.1, true),
+      soloOverride: deriveOrderRow({ ...sell, type_id: 35 }, basis, 100, rules, fees, null, true),
       ticks: [0.02, 5.63, 99.99, 100, 1000, 1000000, 64250000, 428900000, 1e13].map(price => [
         deriveOrderRow(sell, basis, price, rules, fees, price, true).target,
         deriveOrderRow(buy, basis, price, rules, fees, price, true).target,
@@ -60,11 +64,22 @@ const { run, check, summary } = require("./harness");
   check("profit and margin use the actual copy price after fees",
         Math.abs(r.beaten.projEstProfit - 33.06) < 1e-9 && Math.abs(r.beaten.projMarginPct - 3.306) < 1e-9);
   check("outbid buy steps above the rival", r.buyOutbid.jitaTarget === 80 && r.buyOutbid.target === 140.1);
-  check("a winning Jita price is preserved on either side", r.winning.target === 120 && r.competitiveBuy.target === 80);
+  check("Arch Angel EMP M copies 6896 even with a 1398 Jita target",
+        r.archAngel.target === 6896 && r.archAngel.jitaTarget === 1398 &&
+        r.archAngel.delta === -4 && r.archAngel.impact === 40);
+  check("take just one tick even when markup beats the rival by more",
+        r.winning.target === 149.9 && r.competitiveBuy.target === 75.01);
+  check("a Jita target that wins by exactly one tick needs no further change", r.equalBenchmark.target === 120);
   check("item overrides feed the same competition check", r.override.jitaTarget === 150 && r.override.target === 139.9);
-  check("solo and unreadable books preserve Jita, even if an old rival price is supplied",
-        r.soloBuy.target === 80 && r.soloSell.target === 120 && r.stale.target === 120);
-  check("a rival cannot create a missing or invalid Jita target", r.noJita.target == null && r.invalid.target == null);
+  check("only solo orders follow Jita and item overrides",
+        r.soloBuy.target === 80 && r.soloSell.target === 120 && r.soloOverride.target === 150);
+  check("an unreadable book never creates a copy price or delta",
+        r.stale.target === null && r.stale.delta === null && r.noBestRef.target === null);
+  check("a rival sets the price even with no usable Jita benchmark",
+        r.noJita.target === 109.9 && r.noBenchmarkBid.target === 100 && r.invalid.target === 90.01 &&
+        r.noJita.jitaTarget == null && r.invalid.jitaTarget == null);
+  check("projected sell profit needs a cost and a target but no Jita reference",
+        Math.abs(r.noJita.projEstProfit - 33.06) < 1e-9 && Math.abs(r.noJita.projMarginPct - 3.306) < 1e-9);
   check("no lower tick leaves current profit intact and target projections blank",
         r.floor.target === null && r.floor.delta === null && r.floor.impact === 0 &&
         r.floor.projEstProfit === null && r.floor.projMarginPct === null && r.floor.estProfit > 0);
@@ -129,7 +144,7 @@ const { run, check, summary } = require("./harness");
   check("vsBestPct: a winning sell reads negative — that is our headroom",
         Math.abs(r.winning.vsBestPct - (-13.3333)) < 1e-3);
   check("vsBestPct: null when bestRef missing (station book unreadable)", r.noBestRef.vsBestPct === null);
-  check("vsBestPct: omitted bestRef arg is also null, doesn't crash", r.sellRow.vsBestPct === null);
+  check("vsBestPct: omitted bestRef arg is also null, doesn't crash", r.belowRef.vsBestPct === null);
 
   // vsBestState: the five states the column renders from, decided here so the
   // render and the export cannot drift apart.
@@ -149,6 +164,6 @@ const { run, check, summary } = require("./harness");
   check("isSolo: false when beaten (not the best at all)", r.beaten.isSolo === false);
   check("isSolo: false when the book is unreadable — absence of rivals proves nothing",
         r.noBestRef.isSolo === false);
-  check("isSolo: false when the readability arg is omitted, doesn't crash", r.sellRow.isSolo === false);
+  check("isSolo: false when the readability arg is omitted, doesn't crash", r.belowRef.isSolo === false);
   summary("order-derive");
 })();

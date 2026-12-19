@@ -720,12 +720,12 @@
         <th class="col-num" data-sort-key="vsJita" onclick="setOrdersSort('vsJita')" title="Your current posted price vs the Jita reference, right now — (price − ref) / ref × 100. Positive = priced above Jita. No cost-basis needed, so this stays populated even when Margin % is n/a.">vs Jita %</th>
         <th class="col-num" data-sort-key="vsBest" onclick="setOrdersSort('vsBest')" title="Your price compared with the best rival sell or buy order at this station. Green means you lead, amber means a tie and red means a rival leads. Solo means no rival is listed. A dash means the book is unavailable or out of date. Only orders from characters loaded here can be excluded, so log in all your trading characters.">vs Best %<br><span id="orders-filter-vsbest" onclick="event.stopPropagation()"></span></th>
         <th class="col-num" title="Per-item markup % — blank uses the global rule">Markup %</th>
-        <th class="col-num" data-sort-key="target" onclick="setOrdersSort('target')" title="Jita target adjusted by one tick past the best rival if needed. Click to copy.">Target</th>
+        <th class="col-num" data-sort-key="target" onclick="setOrdersSort('target')" title="One tick better than the best rival at this station. Solo orders use the Jita markup. Click to copy.">Target</th>
         <th class="col-num" data-sort-key="delta" onclick="setOrdersSort('delta')" title="Target − your price: the amount to adjust your price by to hit Target. Click to copy">Δ Price</th>
         <th class="col-num" data-sort-key="impact" onclick="setOrdersSort('impact')" title="|Δ| × qty — how much ISK is at stake in repricing this order">Impact</th>
         <th class="col-num" data-sort-key="margin" onclick="setOrdersSort('margin')" title="Sells: net proceeds vs avg cost. Buys: % under Jita ref">Margin %</th>
         <th class="col-num" data-sort-key="estProfit" onclick="setOrdersSort('estProfit')" title="Sells only: (net proceeds − avg cost) × qty remaining. Requires a known cost basis, so this is blank wherever Margin % is n/a.">Est. Profit</th>
-        <th class="col-num" data-sort-key="projMargin" onclick="setOrdersSort('projMargin')" title="Sell margin after fees at the target price. Change markup to compare scenarios.">Proj. Margin %</th>
+        <th class="col-num" data-sort-key="projMargin" onclick="setOrdersSort('projMargin')" title="Sell margin after fees at the copy price.">Proj. Margin %</th>
         <th class="col-num" data-sort-key="projProfit" onclick="setOrdersSort('projProfit')" title="Profit after fees if the remaining units sell at the target price.">Proj. Profit</th>
       </tr>
     </thead>
@@ -772,7 +772,7 @@
              aria-describedby="markup-explanation markup-coverage"
              onchange="updatePricingField(this)" />
     </label>
-    <p id="markup-explanation">Sells add the markup to Jita. Buys subtract it. An item markup overrides this default. If that price ties or loses, Copy target goes one tick below the best sell or above the best buy at your station. Check your margin before copying.</p>
+    <p id="markup-explanation">Copy target goes one tick below the lowest rival sell or above the highest rival buy at your station. Only solo orders use the Jita target. Sells add the markup to Jita and buys subtract it. An item markup overrides this default.</p>
     <p id="markup-coverage"></p>
     <div class="fee-fields">
       <label class="panel-field" for="broker-fee">Broker fee (%)
@@ -2658,14 +2658,18 @@ function deriveOrderRow(order, basisEntry, ref, rules, fees, bestRef, bookReadab
   const basisState = !basisEntry ? "unknown" : basisEntry.partial ? "partial" : "known";
 
   const jitaTarget = markupPrice(ref, markupPct, order.is_buy_order);
-  const needsAdjustment = bookReadable && bestRef > 0 && jitaTarget != null &&
-    (order.is_buy_order ? jitaTarget <= bestRef : jitaTarget >= bestRef);
-  const target = needsAdjustment ? beatRival(bestRef, order.is_buy_order) : jitaTarget;
+  // Only a readable book can confirm a solo listing. A rival sets the price
+  // independently of the markup, even if the Jita reference is unavailable.
+  const target = !bookReadable ? null
+    : bestRef > 0 ? beatRival(bestRef, order.is_buy_order)
+    : jitaTarget;
   const delta  = target != null ? Math.round((target - order.price) * 100) / 100 : null;
   const impact = delta != null ? Math.abs(delta) * order.volume_remain : 0;
   const afterFees = 1 - fees.brokerFee - fees.salesTax;
-  // Cost basis cancels out when comparing proceeds at two prices for the same units.
-  const adjustmentCost = needsAdjustment && target != null
+  // A higher sell or a lower buy improves on the benchmark and needs no warning.
+  const missesMarkup = target != null && jitaTarget != null &&
+    (order.is_buy_order ? target > jitaTarget : target < jitaTarget);
+  const adjustmentCost = missesMarkup
     ? Math.abs(target - jitaTarget) * order.volume_remain * (order.is_buy_order ? 1 : afterFees)
     : null;
 
@@ -2675,10 +2679,12 @@ function deriveOrderRow(order, basisEntry, ref, rules, fees, bestRef, bookReadab
   let projEstProfit = null;
   if (order.is_buy_order) {
     if (ref != null && ref > 0) marginPct = (ref - order.price) / ref * 100;
-  } else if (ref != null && basisState === "known" && avgCost != null && avgCost > 0) {
-    const profitPerUnit = order.price * afterFees - avgCost;
-    marginPct = profitPerUnit / avgCost * 100;
-    estProfit = profitPerUnit * order.volume_remain;
+  } else if (basisState === "known" && avgCost != null && avgCost > 0) {
+    if (ref != null) {
+      const profitPerUnit = order.price * afterFees - avgCost;
+      marginPct = profitPerUnit / avgCost * 100;
+      estProfit = profitPerUnit * order.volume_remain;
+    }
     if (target != null) {
       const profitAtTarget = target * afterFees - avgCost;
       projMarginPct = profitAtTarget / avgCost * 100;
@@ -2691,7 +2697,7 @@ function deriveOrderRow(order, basisEntry, ref, rules, fees, bestRef, bookReadab
   const vsJitaPct = ref != null && ref > 0 ? (order.price - ref) / ref * 100 : null;
 
   // A higher price beats a rival on buys and loses on sells.
-  const vsBestPct = bestRef != null && bestRef > 0 ? (order.price - bestRef) / bestRef * 100 : null;
+  const vsBestPct = bookReadable && bestRef > 0 ? (order.price - bestRef) / bestRef * 100 : null;
 
   // Classify before rounding so even the smallest real undercut stays visible.
   const vsBestState =
@@ -2931,14 +2937,16 @@ function signal(r) {
 }
 
 function targetNote(r, warning) {
-  if (!warning) return "";
-  const jita = r.adjustmentCost == null ? "" : `<span>Jita target ${isk(r.jitaTarget)}</span>`;
-  return `<small class="target-note"><span class="caution">${warning}</span>${jita}</small>`;
+  const jita = r.jitaTarget != null && r.jitaTarget !== r.target
+    ? `<span>Jita target ${isk(r.jitaTarget)}</span>` : "";
+  const caution = warning ? `<span class="caution">${warning}</span>` : "";
+  return jita || caution ? `<small class="target-note">${caution}${jita}</small>` : "";
 }
 
 function unavailableTarget(r) {
-  if (r.ref == null) return "No Jita price";
-  return r.jitaTarget == null ? "Check markup" : "No better price";
+  if (r.vsBestState === "unreadable") return "Rival unknown";
+  if (!r.isSolo) return "No better price";
+  return r.ref == null ? "No Jita price" : "Check markup";
 }
 
 function priceScale(r) {
@@ -3145,20 +3153,19 @@ function detailChart(r, target) {
 }
 
 function detailComparison(r, target) {
-  if (target == null) {
-    if (r.ref == null) return "No Jita reference. Refresh orders to check again.";
-    if (r.jitaTarget == null) return "Adjust the markup for a valid target price.";
-    return "No valid price can beat this rival.";
-  }
   if (r.vsBestState === "unreadable") return "Competition unknown. Refresh to check this market.";
-  if (r.isSolo) return "No other orders on this side at this station.";
+  if (target == null) {
+    if (!r.isSolo) return "No valid price can beat this rival.";
+    if (r.ref == null) return "No Jita reference. Refresh orders to check again.";
+    return "Adjust the markup for a valid target price.";
+  }
+  if (r.isSolo) return "No rivals at this station. Copy target uses your Jita markup.";
   const difference = target - r.bestRef;
   const side = difference > 0 ? "above" : "below";
-  if (r.adjustmentCost != null) {
-    const effect = r.o.is_buy_order ? "more to buy" : "less profit after fees";
-    return `One tick (${isk(Math.abs(difference))} ISK) ${side} the best rival. Compared with your Jita target, that’s ${isk(r.adjustmentCost)} ISK ${effect} across the remaining quantity.`;
-  }
-  return `Your target is ${isk(Math.abs(difference))} ISK ${side} the best rival.`;
+  const tick = `One tick (${isk(Math.abs(difference))} ISK) ${side} the best rival.`;
+  if (r.adjustmentCost == null) return tick;
+  const effect = r.o.is_buy_order ? "more to buy" : "less profit after fees";
+  return `${tick} Compared with your Jita target, that’s ${isk(r.adjustmentCost)} ISK ${effect} across the remaining quantity.`;
 }
 
 function orderDetailsHtml(r, index, count, rules, fees) {
@@ -3401,10 +3408,10 @@ function initialMessage() {
       </div>
       <div class="example">
         <div class="sample-name">${itemImage({type_id:12005}, "eager")}<strong>Ishtar</strong><small>Example sell order</small></div>
-        <div class="sample-prices"><div><small>Target</small>243,600,000</div>
-          <div><small>Best rival</small>245,000,000</div><div><small>Your price</small>254,800,000</div></div>
-        ${priceScale({o:{price:254800000},bestRef:245000000,target:243600000})}
-        <small>Undercut by 4.0% · Prices in ISK</small>
+        <div class="sample-prices"><div><small>Target</small>244,900,000</div>
+          <div><small>Best rival</small>245,000,000</div><div><small>Your price</small>245,800,000</div></div>
+        ${priceScale({o:{price:245800000},bestRef:245000000,target:244900000})}
+        <small>One tick below the best rival · Prices in ISK</small>
       </div>
     </div>`;
   }
@@ -3845,6 +3852,7 @@ function buildOrdersExportPlan(rows, rules, fees, typeNames, locationNames) {
     const r = ORDERS_XLSX_HEADER_ROW + 1 + i;
     const { o } = row;
     const hasOverride = rules.perItem[o.type_id] != null;
+    const unreadable = row.vsBestState === "unreadable";
 
     aoa[r] = [
       o.characterName,
@@ -3857,7 +3865,7 @@ function buildOrdersExportPlan(rows, rules, fees, typeNames, locationNames) {
       row.avgCost ?? "",
       row.ref ?? "",
       "",
-      row.bestRef ?? "",
+      unreadable ? "" : row.bestRef ?? "",
       "",
       hasOverride ? rules.perItem[o.type_id] : "",
       "", "", "", "", "", "", "",
@@ -3873,6 +3881,9 @@ function buildOrdersExportPlan(rows, rules, fees, typeNames, locationNames) {
     // Keep four significant digits, down to whole cents, then convert back to ISK.
     const base = `${I}*(100${o.is_buy_order ? "-" : "+"}${M})`;
     const jita = `ROUND(${base},MIN(0,3-INT(LOG10(${base}))))/100`;
+    // A blank rival cell permits markup only if the station book was readable.
+    const solo = unreadable ? '""'
+      : `IF(${noJita},"",IF(ROUND(${base},0)<=0,"",IF(${jita}>${maxPrice},"",${jita})))`;
     // A sell uses the smaller tick at powers of ten (99.99 below 100).
     // Move a full tick after rounding toward the losing side, since sheets
     // can lose a one-cent adjustment at very large rival prices.
@@ -3884,10 +3895,9 @@ function buildOrdersExportPlan(rows, rules, fees, typeNames, locationNames) {
       ? `(ROUNDDOWN(${rival},-${exponent})+10^${exponent})/100`
       : `(ROUNDUP(${rival},-${exponent})-10^${exponent})/100`;
     const competitive = o.is_buy_order
-      ? `IF(${next}>${maxPrice},"",MAX(${jita},${next}))`
-      : `IF(${K}<=0.01,"",MIN(${jita},${next}))`;
-    formulas.push({ r, c: 13,
-      f: `IF(${noJita},"",IF(ROUND(${base},0)<=0,"",IF(${jita}>${maxPrice},"",IF(${noRival},${jita},${competitive}))))` });
+      ? `IF(${next}>${maxPrice},"",${next})`
+      : `IF(OR(${K}<=0.01,${K}>${maxPrice}),"",${next})`;
+    formulas.push({ r, c: 13, f: `IF(${noRival},${solo},${competitive})` });
     formulas.push({ r, c: 14, f: `IF(${N}="","",ROUND(${N}-${G},2))` });
     formulas.push({ r, c: 15, f: `IF(${O}="","",ABS(${O})*${E})` });
 
@@ -3895,11 +3905,8 @@ function buildOrdersExportPlan(rows, rules, fees, typeNames, locationNames) {
       formulas.push({ r, c: 16, f: `IF(${noJita},"",(${I}-${G})/${I}*100)` });
       // Leave the three sell-only metrics blank for buy orders.
     } else if (row.basisState === "known") {
-      // Guard the Jita Ref cell and a non-positive avg cost too, so the sheet
-      // blanks exactly where deriveOrderRow's gate does. Without the I guard, a
-      // sell order with no Jita book shows a margin in Excel that the app itself
-      // reports as n/a; without the H guard a zero cost basis yields #DIV/0!.
-      // Target (N) is already blank when the Jita reference (I) is missing.
+      // Current sell metrics require a Jita reference. Projected metrics can
+      // use a rival-based target even when that reference is missing.
       for (const [price, col] of [[G, 16], [N, 18]]) {
         const missing = `OR(${price}="",${H}="",${H}<=0${price === G ? `,${I}=""` : ""})`;
         const profit = `((${price}*(1-${brokerFeeAddr}/100-${salesTaxAddr}/100))-${H})`;
@@ -4142,7 +4149,7 @@ function renderOrdersTable() {
       if (!Number.isFinite(v)) return target ? unavailableTarget(r) : "—";
       const warning = target ? signal(r).warning : "";
       return `<button class="${target ? "target-value" : ""}${warning ? " caution" : ""}"
-        title="Copy ${target ? "target" : "price change"}${warning ? ", " + warning : ""}" onclick="copyOrderPrice(${copyValue(v)}, this)">${isk(v)}</button>${targetNote(r, warning)}`;
+        title="Copy ${target ? "target" : "price change"}${warning ? ", " + warning : ""}" onclick="copyOrderPrice(${copyValue(v)}, this)">${isk(v)}</button>${target ? targetNote(r, warning) : ""}`;
     };
     return `<tr>
       <td class="pilot-cell">${escHtml(o.characterName)}</td>

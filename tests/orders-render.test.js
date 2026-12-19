@@ -163,6 +163,13 @@ function doc() {
   const projected = await run(`
     ${setup}
     ordersState.orders[1].is_buy_order = false;
+    // Sorted projections should still react to markup changes on confirmed solo orders.
+    ordersState.regionBooks[10000002] = { 34: { sell: [], buy: [] }, 35: { sell: [], buy: [] } };
+    for (const o of ordersState.orders) {
+      ordersState.regionBooks[10000002][o.type_id].sell.push({
+        orderId: o.order_id, locationId: o.location_id, price: o.price,
+      });
+    }
     ordersState.basis = { 34: {avgCost: 100}, 35: {avgCost: 110} };
     for (const id of [34, 35]) ordersState.books[id].sell.push({price: 100, remain: 1});
     const first = () => document.getElementById("orders-tbody").innerHTML.split("</tr>")[0];
