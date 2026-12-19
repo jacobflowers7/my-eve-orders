@@ -81,6 +81,8 @@ Access-restricted citadels require `esi-markets.structure_markets.v1`. The app t
 
 Find it next to **Avg Cost** in Table, in Details on mobile, and in Focus on wide screens. The Excel column recalculates when you edit the cost or either fee. Buy orders and sells with missing or partial cost history have no breakeven figure. Changing fees leaves the one-tick copy target unchanged.
 
+A red **Copy target** with **Loss after fees** means the sell price is below breakeven. Amber **Lower profit** means the price falls short of your Jita target. If the cost is unknown, the app cannot tell whether the sale would lose money. You can still copy the displayed price in every case.
+
 For a sell order, **Proj. Margin %** and **Proj. Profit** show what you would earn at **Target** after broker fees and sales tax. Profit covers the remaining quantity. Both columns are sortable and recalculate in the exported workbook. They stay blank in the app for buys, unavailable targets and unusable cost estimates.
 
 ## Filtering the table

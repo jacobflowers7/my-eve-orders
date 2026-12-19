@@ -11,6 +11,7 @@
       --back: #0c1016; --head: #10151d; --panel: #111820; --fill: #18212b;
       --frame: #2c3846; --rule: #242f3c; --ink: #f1f5f9; --text: #c4cfdc; --dim: #9cacc0;
       --cold: #91daff; --cold-bg: #142a39; --hot: #ff9885; --green: #76dbb6; --amber: #ffca7b;
+      --loss: #ff878d; --loss-bg: #391a22;
       --gutter: clamp(18px, 3.05vw, 56px);
       --bg: var(--back); --bg2: var(--panel); --bg3: var(--fill); --text-dim: var(--dim);
       --gold: var(--cold); --gold2: var(--ink); --border: var(--frame); --teal: var(--cold); --red: var(--hot);
@@ -182,6 +183,7 @@
     .copy-target.caution { color: var(--amber); background: #2c251b; border-color: #695433 }
     .action-cell .caution { color: var(--amber) }
     .target-note span { display: block }
+    .target-note .loss { color: var(--loss); font-weight: 550 }
     .row-open { grid-area: more; display: grid; place-items: center; color: var(--dim); width: 38px; height: 44px; margin-left: -10px; border-radius: 5px }
     .order-footer { display: flex; justify-content: space-between; align-items: center; gap: 16px; font-size: 12px; color: var(--dim); padding-block: 18px }
     .legend { gap: 18px; flex-shrink: 0 }
@@ -205,7 +207,10 @@
     }
 
     /* Full table. Keep item names anchored as additional columns scroll. */
-    #table-content { overflow: auto; max-height: 76dvh }
+    #table-content {
+      --item-width: min(215px,38vw);
+      overflow: auto; max-height: 76dvh; scroll-padding-inline-start: var(--item-width)
+    }
     #orders-table { width: 100%; border-spacing: 0; font-size: 13px; white-space: nowrap; color: var(--text) }
     #orders-table :is(td,th) { padding: 10px 12px; border-bottom: 1px solid var(--rule); text-align: left }
     #orders-table th { position: sticky; top: 0; z-index: 2; font-weight: 520; font-size: 12px; color: var(--text); background: #161f29 }
@@ -224,13 +229,14 @@
     #orders-table .order-type { font-size: 12px; color: var(--dim) }
     #orders-table .baseline { color: var(--cold) }
     #orders-table .cost-note { font-size: 12px }
-    #orders-table .col-name { background: var(--panel); min-width: min(174px,36vw); max-width: min(215px,38vw); white-space: normal; overflow-wrap: anywhere; color: var(--ink) }
+    #orders-table .col-name { background: var(--panel); min-width: min(174px,36vw); max-width: var(--item-width); white-space: normal; overflow-wrap: anywhere; color: var(--ink) }
     #orders-table button { font-weight: 500; color: var(--cold); text-align: inherit }
     #orders-table .col-name button { color: var(--ink); overflow-wrap: anywhere }
     #orders-table :is(.shop-input,.col-filter-select) { padding: 5px 7px; color: var(--text); background: var(--back); border: 1px solid var(--frame); border-radius: 6px; font-size: 13px; text-align: right }
     #orders-table .col-filter-select { max-width: 125px; margin-top: 4px }
     #orders-table .col-filter-select.active { color: var(--cold); border-color: var(--cold) }
     #orders-table .target-value { padding: 6px 10px; border: 1px solid #36576c; border-radius: 6px; background: var(--cold-bg) }
+    #orders-table .target-value.loss { width: 100% }
     #orders-table .target-value.caution { color: var(--amber); border-color: #695433; background: #2c251b }
     #column-picker { position: relative }
     #column-options { position: absolute; top: calc(100% + 8px); right: 0; z-index: 5; padding: 10px; background: var(--fill); border: 1px solid var(--frame); border-radius: 10px;
@@ -251,11 +257,14 @@
       .btn.main:not(:disabled):hover { background: #b4e7ff; color: #081926 }
       .order-row:hover, #orders-table tr:hover td { background: #182531 }
       .order-row .item-name:hover, #orders-table button:hover { text-decoration: underline; text-underline-offset: 3px }
-      .copy-target:not(.caution):hover { background: var(--cold); border-color: var(--cold); color: #0c1a24 }
+      .copy-target:not(.caution,.loss):hover { background: var(--cold); border-color: var(--cold); color: #0c1a24 }
       .copy-target.caution:hover { background: #443422 }
+      #market button.loss:hover { background: #50212b }
     }
     .copy-target:not(:disabled):focus-visible { outline-offset: 2px }
     #market button.copied { color: var(--green); border-color: #356156; background: #152e2c }
+    /* Keep the loss visible during clipboard confirmation. */
+    #market button.loss { color: var(--loss); border-color: #b44854; background: var(--loss-bg) }
     .copy-target.copied svg { display: none }
     .copy-target.copied::after { content: ""; border: solid currentColor; border-width: 0 2px 2px 0; width: 5px; height: 10px; transform: rotate(45deg); margin: -2px 5px 0 4px }
     @media (prefers-reduced-motion: reduce) {
@@ -434,7 +443,9 @@
     #order-details .quote-goal { color: var(--cold); }
     #order-details .quote-mine { color: var(--text); }
     #order-details .detail-note { font-size: 13px; gap: 7px; justify-content: center; }
-    #order-details .detail-note.caution { background: #292319; padding: 10px; border-radius: 8px; }
+    #order-details .detail-note:is(.caution,.loss) { background: #292319; padding: 10px; border-radius: 8px; }
+    #order-details .detail-note.loss { color: var(--loss); background: var(--loss-bg); }
+    #order-details .detail-compare:has(.detail-note.loss) .quote-goal { color: var(--loss); }
     #order-details .detail-quotes { display: grid; gap: 6px; margin: 14px 0; }
     #order-details .detail-scale {
       display: grid; grid-template-columns: 40% 20% 40%; text-align: center;
@@ -2725,7 +2736,8 @@ function deriveOrderRow(order, basisEntry, ref, rules, fees, bestRef, bookReadab
     :                            "winning";
   const isSolo = vsBestState === "solo";
 
-  return { jitaTarget, target, adjustmentCost, delta, impact, breakeven, marginPct, estProfit, projMarginPct, projEstProfit,
+  const belowBreakeven = target != null && breakeven != null && target < breakeven;
+  return { jitaTarget, target, adjustmentCost, delta, impact, breakeven, belowBreakeven, marginPct, estProfit, projMarginPct, projEstProfit,
            vsJitaPct, vsBestPct, vsBestState, isSolo, avgCost, basisState, markupPct };
 }
 
@@ -2948,15 +2960,16 @@ function signal(r) {
   const gap = r.vsBestPct == null ? "" : pct > 0 && pct < 0.05 ? "<0.1%" : pct.toFixed(1) + "%";
   let warning = "";
   if (r.vsBestState === "unreadable") warning = "Rival unknown";
-  else if (r.projEstProfit < 0) warning = "Loss after fees";
+  else if (r.belowBreakeven) warning = "Loss after fees";
   else if (r.adjustmentCost != null) warning = r.o.is_buy_order ? "Higher buy cost" : "Lower profit";
-  return { label, gap, warning };
+  const targetTone = r.belowBreakeven ? "loss" : warning ? "caution" : "";
+  return { label, gap, warning, targetTone };
 }
 
-function targetNote(r, warning) {
+function targetNote(r, { warning, targetTone }) {
   const jita = r.jitaTarget != null && r.jitaTarget !== r.target
     ? `<span>Jita target ${isk(r.jitaTarget)}</span>` : "";
-  const caution = warning ? `<span class="caution">${warning}</span>` : "";
+  const caution = warning ? `<span class="${targetTone}">${warning}</span>` : "";
   return jita || caution ? `<small class="target-note">${caution}${jita}</small>` : "";
 }
 
@@ -2978,14 +2991,15 @@ function priceScale(r) {
     <path stroke="#526579" d="M1 7h138M14 5v4m14-4v4m14-4v4m14-4v4m14-4v4m14-4v4m14-4v4m14-4v4m14-4v4"/>
     <circle cx="${own}" cy="7" r="3" fill="var(--text)"/>
     <circle cx="${rival}" cy="7" r="3.3" fill="var(--panel)" stroke="var(--hot)" stroke-width="1.6"/>
-    <path fill="var(--cold)" d="M${target} 2.5l4.5 4.5-4.5 4.5-4.5-4.5Z"/>
+    <path fill="var(${r.belowBreakeven ? "--loss" : "--cold"})" d="M${target} 2.5l4.5 4.5-4.5 4.5-4.5-4.5Z"/>
   </svg>`;
 }
 
 function queueRow(r, index, split) {
   const o = r.o, name = escHtml(itemName(o)), station = escHtml(stationName(o));
   const pilot = escHtml(o.characterName), side = o.is_buy_order ? "Buy" : "Sell";
-  const { label, gap, warning: caution } = signal(r);
+  const status = signal(r);
+  const { label, gap, warning, targetTone } = status;
   const stateIcon = { beaten: o.is_buy_order ? "up" : "down", winning: "tick",
     tied: "equal", solo: "dash", unreadable: "info" }[r.vsBestState];
   const badge = r.basisState === "partial" ? "Partial cost" :
@@ -2996,10 +3010,10 @@ function queueRow(r, index, split) {
   const active = split && selectedKey === orderKey(o);
   const target = Number(copyValue(r.target));
   const targetButton = Number.isFinite(target) && target > 0
-    ? `<button class="copy-target${caution ? " caution" : ""}" data-copy="${target}" data-label="${name}"
-         aria-label="Copy target for ${name}, ${isk(target)} ISK${caution ? ", " + caution : ""}">
+    ? `<button class="copy-target${targetTone ? " " + targetTone : ""}" data-copy="${target}" data-label="${name}"
+         aria-label="Copy target for ${name}, ${isk(target)} ISK${warning ? ", " + warning : ""}">
          <span class="copy-text">Copy target</span><b>${isk(target)}</b>${icon("copy")}
-       </button>${targetNote(r, caution)}`
+       </button>${targetNote(r, status)}`
     : `<button class="btn review-target" data-action="details">${unavailableTarget(r)}</button>`;
   return `<article class="order-grid order-row${active ? " selected" : ""}" data-index="${index}">
     <div class="identity">
@@ -3188,7 +3202,7 @@ function detailComparison(r, target) {
 
 function orderDetailsHtml(r, index, count, rules, fees) {
   const o = r.o;
-  const { label, gap, warning: caution } = signal(r);
+  const { label, gap, warning, targetTone } = signal(r);
   const price = Number(copyValue(r.target));
   const target = Number.isFinite(price) && price > 0 ? price : null;
   const override = rules.perItem[o.type_id];
@@ -3198,7 +3212,7 @@ function orderDetailsHtml(r, index, count, rules, fees) {
   const margin = n => Number.isFinite(n) ? n.toFixed(1) + "%" : "—";
   const amount = n => Number.isFinite(n) ? (n > 0 ? "+" : "") + fmtIskSigned(n) : "—";
   const metric = (name, value, tone = "") => `<div><small>${name}</small><b class="${tone}">${value}</b></div>`;
-  const tone = target == null || caution ? "caution" : r.bestRef == null ? "muted" : "ahead";
+  const tone = target == null ? "caution" : targetTone || (r.bestRef == null ? "muted" : "ahead");
   const change = Number.isFinite(r.delta) ? Number(copyValue(r.delta)) : null;
   const cost = r.avgCost == null ? "Unknown"
     : `<button type="button" class="btn plain" data-action="cost" aria-label="View cost history for ${isk(r.avgCost)} ISK">${isk(r.avgCost)} ${icon("r", 14)}</button>`;
@@ -3222,7 +3236,7 @@ function orderDetailsHtml(r, index, count, rules, fees) {
         <span class="detail-status ${r.vsBestState}">${escHtml(label)} ${escHtml(gap)}</span>
       </div>
       ${detailChart(r, target)}
-      <div class="detail-note ${tone}">${icon(tone === "ahead" ? "tick" : tone === "caution" ? "warn" : "info")}${detailComparison(r, target)}${r.projEstProfit < 0 ? " Selling at this price would incur a loss after fees." : ""}</div>
+      <div class="detail-note ${tone}">${icon(tone === "ahead" ? "tick" : tone === "muted" ? "info" : "warn")}${detailComparison(r, target)}${r.belowBreakeven ? " Selling at this price would incur a loss after fees." : ""}</div>
     </div>
     <div class="detail-specs">
       <div class="detail-pair"><span class="muted">Jita reference</span>${isk(r.ref)}</div>
@@ -3247,7 +3261,7 @@ function orderDetailsHtml(r, index, count, rules, fees) {
         ? metric("Below Jita now", margin(r.marginPct)) + metric("Quantity left", fmt(o.volume_remain)) + metric("Impact", target == null ? "—" : formatISK(r.impact))
         : metric("Profit at listing", amount(r.estProfit)) + metric("Profit at target", target == null ? "—" : amount(r.projEstProfit), r.projEstProfit > 0 ? "ahead" : r.projEstProfit < 0 ? "behind" : "") + metric("Target margin", target == null ? "—" : margin(r.projMarginPct))}
     </div>
-    ${target == null ? "" : `<button type="button" class="btn detail-copy ${caution ? "caution" : "main"}" data-copy="${copyValue(target)}" data-label="Target" aria-label="Copy target for ${escHtml(itemName(o))}, ${isk(target)} ISK${caution ? ", " + caution : ""}">${icon("copy", 17)}Copy ${isk(target)}</button>
+    ${target == null ? "" : `<button type="button" class="btn detail-copy ${targetTone || "main"}" data-copy="${copyValue(target)}" data-label="Target" aria-label="Copy target for ${escHtml(itemName(o))}, ${isk(target)} ISK${warning ? ", " + warning : ""}">${icon("copy", 17)}Copy ${isk(target)}</button>
     <small class="detail-hint">Paste the target in EVE to update your order.</small>`}
   </div>`;
 }
@@ -4174,11 +4188,12 @@ function renderOrdersTable() {
       : r.vsBestState === "tied"       ? ` title="A rival is listed at your exact price"`
       : vsBestRounded ? ` title="${r.vsBestState === "beaten" ? "Behind" : "Ahead of"} the best rival offer by ${escHtml(Math.abs(r.vsBestPct).toPrecision(2))}%"`
       : "";
+    const status = signal(r);
     const copyCell = (v, target = false) => {
       if (!Number.isFinite(v)) return target ? unavailableTarget(r) : "—";
-      const warning = target ? signal(r).warning : "";
-      return `<button class="${target ? "target-value" : ""}${warning ? " caution" : ""}"
-        title="Copy ${target ? "target" : "price change"}${warning ? ", " + warning : ""}" onclick="copyOrderPrice(${copyValue(v)}, this)">${isk(v)}</button>${target ? targetNote(r, warning) : ""}`;
+      const warning = target ? status.warning : "";
+      return `<button class="${target ? "target-value" : ""}${warning ? " " + status.targetTone : ""}"
+        title="Copy ${target ? "target" : "price change"}${warning ? ", " + warning : ""}" onclick="copyOrderPrice(${copyValue(v)}, this)">${isk(v)}</button>${target ? targetNote(r, status) : ""}`;
     };
     return `<tr>
       <td class="pilot-cell">${escHtml(o.characterName)}</td>
@@ -4187,7 +4202,7 @@ function renderOrdersTable() {
         <button class="table-detail" data-action="table-details" aria-label="Details for ${escHtml(itemName(o))}">Details</button></td>
       <td class="station-cell">${escHtml(stationName(o))}</td>
       <td class="col-num">${fmt(o.volume_remain)}<span style="color:var(--text-dim)">/${fmt(o.volume_total)}</span></td>
-      <td class="col-num">${isk(o.price)}<small class="${r.vsBestState}">${signal(r).label}${r.bestRef != null ? " · " + isk(r.bestRef) : ""}</small></td>
+      <td class="col-num">${isk(o.price)}<small class="${r.vsBestState}">${status.label}${r.bestRef != null ? " · " + isk(r.bestRef) : ""}</small></td>
       <td class="col-num">${r.avgCost != null
         ? `<button title="Show contributing purchases"
              onclick="openCostBasisDetail(${o.type_id})">${money(r.avgCost)}</button>`

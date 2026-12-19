@@ -34,6 +34,8 @@ const purchase = {
   transaction_id: 6550000001, date: "2026-11-22T05:00:00Z", type_id: 22456, location_id: station,
   quantity: 14, unit_price: 54700000, is_buy: true, is_personal: true,
 };
+// At 6.6% fees the 6,896 target loses money. At 5% it exactly covers 6,551.20.
+const ammoPurchase = { ...purchase, transaction_id: 6550000000, type_id: 999001, unit_price: 6551.20 };
 
 async function mockSite(page, errors) {
   await page.addInitScript(() => {
@@ -68,7 +70,7 @@ async function mockSite(page, errors) {
         if (endpoint === "orders/") return reply(pilots[id]);
         if (endpoint === "wallet/") return reply(12000000);
         if (endpoint === "wallet/transactions/") {
-          return reply(id === "11" && !url.searchParams.has("from_id") ? [purchase] : []);
+          return reply(id === "11" && !url.searchParams.has("from_id") ? [purchase, ammoPurchase] : []);
         }
       }
       if (p === "/universe/names/") return reply(req.postDataJSON().map(id => ({ id, name: names[id] })));
@@ -116,16 +118,37 @@ async function checkFilters(page, rows) {
   await page.click('[data-status="beaten"]');
 }
 
+async function assertLossColor(button) {
+  const { classes, color, loss } = await button.evaluate(async el => {
+    await Promise.all(el.getAnimations().map(animation => animation.finished));
+    const style = getComputedStyle(el);
+    const rgb = style.color.match(/\d+/g).map(n => Number(n).toString(16).padStart(2, "0"));
+    return { classes: el.className, color: "#" + rgb.join(""), loss: style.getPropertyValue("--loss").trim().toLowerCase() };
+  });
+  assert.match(classes, /\bloss\b/);
+  assert.equal(color, loss, "copy price uses the red loss color");
+}
+
 async function checkArchAngel(page, rows) {
   const ammo = rows.filter({ hasText: "Arch Angel EMP M" });
   assert.match(await ammo.locator(".mine").innerText(), /6,900/);
   assert.match(await ammo.locator(".rival").innerText(), /6,897/);
   assert.doesNotMatch(await ammo.innerText(), /Lower profit/);
-  await ammo.locator(".copy-target").click();
+  assert.match(await ammo.innerText(), /Loss after fees/);
+  const copy = ammo.locator(".copy-target");
+  await assertLossColor(copy);
+  if (await page.evaluate(() => matchMedia("(hover: hover)").matches)) {
+    await copy.hover();
+    await assertLossColor(copy);
+  }
+  await copy.click();
+  await assertLossColor(copy);
   assert.equal(await page.evaluate(() => window.copied), "6896", "undercut by one tick even when Jita is much cheaper");
   await ammo.locator(".row-open").click();
   const details = page.locator("#order-details");
   assert.match(await details.innerText(), /Jita target\s+1,398/);
+  assert.match(await details.innerText(), /Breakeven price\s+7,015/);
+  await assertLossColor(details.locator(".detail-copy"));
   assert.equal(await details.locator(".detail-copy").getAttribute("data-copy"), "6896");
   assert.equal(await details.locator('[data-copy="-4"]').count(), 1, "the adjustment is relative to the current listing");
   await details.locator('[data-action="close"]:visible').first().click();
@@ -134,6 +157,7 @@ async function checkArchAngel(page, rows) {
 async function checkCopy(page, sabre, tengu) {
   const copy = sabre.locator('[data-copy="64240000"]');
   assert.match(await sabre.innerText(), /Lower profit/);
+  assert.equal(await sabre.locator(".copy-target.loss").count(), 0, "lower profit still covers cost");
   assert.match(await sabre.innerText(), /Jita target 64,800,000/);
   assert.equal(await sabre.locator('[data-copy="64800000"]').count(), 0);
   await copy.click();
@@ -215,17 +239,22 @@ async function checkPanels(page, sabre) {
     if (content === "#broker-fee") {
       const fee = page.locator("#broker-fee"), tax = page.locator("#sales-tax");
       const threshold = sabre.locator(".breakeven");
+      const ammo = page.locator("#queue-list .order-row").filter({ hasText: "Arch Angel EMP M" });
       await tax.fill("3");
       await tax.press("Tab");
       assert.equal(await threshold.textContent(), "58,200,000", "tax changes the breakeven");
       await fee.fill("2");
       await fee.press("Tab");
       assert.equal(await threshold.textContent(), "57,580,000", "broker fee changes the breakeven");
+      assert.equal(await ammo.locator(".breakeven").textContent(), "6,896");
+      assert.equal(await ammo.locator(".copy-target.loss").count(), 0, "exact breakeven clears red");
+      assert.doesNotMatch(await ammo.textContent(), /Loss after fees/);
       assert.equal(await sabre.locator(".copy-target").getAttribute("data-copy"), "64240000");
       await fee.fill("3");
       await tax.fill("3.6");
       await tax.press("Tab");
       assert.equal(await threshold.textContent(), "58,570,000");
+      await assertLossColor(ammo.locator(".copy-target"));
     }
     if (content === "#purchase-history-body") await page.locator(content).filter({ hasText: "Sabre" }).waitFor();
     await assertFits(page, content);
@@ -312,7 +341,17 @@ async function exercise(browser, width) {
   await header.click();
   assert.match(await tableRows.first().innerText(), /Sabre/, "sorting keeps unavailable prices last");
   assert.equal(await tableRows.filter({ hasText: "Morphite" }).locator(".target-value").count(), 0);
-  await tableRows.filter({ hasText: "Arch Angel EMP M" }).locator(".target-value").click();
+  const ammoTarget = tableRows.filter({ hasText: "Arch Angel EMP M" }).locator(".target-value");
+  await assertLossColor(ammoTarget);
+  await ammoTarget.scrollIntoViewIfNeeded();
+  const warningVisible = await ammoTarget.evaluate(button => {
+    const warning = button.closest("td").querySelector(".target-note .loss").getBoundingClientRect();
+    const item = button.closest("tr").querySelector(".col-name").getBoundingClientRect();
+    return warning.left >= item.right && warning.right <= button.closest("#table-content").getBoundingClientRect().right;
+  });
+  assert.ok(warningVisible, "the pinned item leaves the loss warning visible");
+  await ammoTarget.click();
+  await assertLossColor(ammoTarget);
   assert.equal(await page.evaluate(() => window.copied), "6896", "table copies the same price as Focus and Details");
   await assertFits(page, "Table");
   const pyerite = page.locator("#orders-tbody tr").filter({ hasText: "Pyerite" });

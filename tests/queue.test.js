@@ -16,6 +16,11 @@ const { run, check, summary } = require("./harness");
     const none = row(false, null, null, 6, false);
     const closed = row(false, 5, null, 6);
     const loss = row(false, 54, 60, 65.9, true, {avgCost: 57});
+    const atCost = row(false, 90, 100.1, 101, true, {avgCost: 94});
+    const overCost = row(false, 90, 100.2, 101, true, {avgCost: 94});
+    const underCost = row(false, null, 100, 101, true, {avgCost: 94});
+    const soloLoss = row(false, 75, null, 101, true, {avgCost: 94});
+    const partial = row(false, 54, 60, 65.9, true, {avgCost: 57, partial: true});
     const floor = row(false, 4, .01, 5);
     const archAngel = row(false, 1165, 6897, 6900);
     const missing = row(false, 54, null, 65.9, false);
@@ -27,6 +32,8 @@ const { run, check, summary } = require("./harness");
       invalid: queueRow({ ...buy, target: -20 }, 0, false),
       floor: queueRow(floor, 0, false) + orderDetailsHtml(floor, 0, 1, rules, fees),
       loss: queueRow(loss, 0, false) + orderDetailsHtml(loss, 0, 1, rules, fees),
+      thresholds: [underCost, atCost, overCost, soloLoss, partial, buy, floor, missing]
+        .map(r => ({target:r.target, breakeven:r.breakeven, tone:signal(r).targetTone})),
       missing: queueRow(missing, 0, false) + orderDetailsHtml(missing, 0, 1, rules, fees),
       archAngel: queueRow(archAngel, 0, false) + orderDetailsHtml(archAngel, 0, 1, rules, fees),
       noJita: orderDetailsHtml(row(false, null, 6897, 6900), 0, 1, rules, fees),
@@ -43,6 +50,18 @@ const { run, check, summary } = require("./harness");
   check("adjusted buy shows the extra cost and winning price", r.bid.includes("5.05 ISK more") && r.bid.includes('data-copy="9.01"'));
   check("rounded target ties also warn after the one-tick adjustment", r.tie.warning === "Lower profit");
   check("an actual loss gets a stronger warning", r.loss.includes("Loss after fees") && r.loss.includes("incur a loss"));
+  check("loss stays copyable and is highlighted in Focus and Details",
+        r.loss.includes('class="copy-target loss"') && r.loss.includes('class="btn detail-copy loss"') &&
+        r.loss.includes('class="loss">Loss after fees') && r.loss.includes('data-copy="59.99"'));
+  const [under, exact, over, solo, ...unavailable] = r.thresholds;
+  check("a target one tick below breakeven is red even without Jita",
+        under.breakeven === 100 && under.target === 99.99 && under.tone === "loss");
+  check("at and above breakeven, missing the markup stays amber",
+        exact.target === exact.breakeven && over.target > over.breakeven &&
+        exact.tone === "caution" && over.tone === "caution");
+  check("solo sell prices can also lose money", solo.target < solo.breakeven && solo.tone === "loss");
+  check("no loss highlight for partial costs, buys or missing targets",
+        unavailable.every(r => r.tone !== "loss"));
   check("a better sell price warns of no sacrifice and copies one tick below the best rival",
         r.archAngel.includes('data-copy="6896"') && r.archAngel.includes("Jita target 1,398") &&
         !r.archAngel.includes('data-copy="1398"') && !/Lower profit|less profit/.test(r.archAngel));
