@@ -169,5 +169,40 @@ const page2 = [
   check("no warning when the public feed already covers this structure's book",
         r6.warnings.length === 0);
 
+  // A failed later page must discard the entire private book. Never mix
+  // Alpha's partial response into Beta's independently fetched data.
+  const interrupted = async (url, init) => {
+    const headers = { get: h => h === "X-Pages" ? "2" : null };
+    if (init.headers.Authorization === "Bearer beta")
+      return { ok: true, headers: { get: () => null }, json: async () => page2 };
+    if (new URL(url).searchParams.get("page") === "1")
+      return { ok: true, headers, json: async () => page1 };
+    return { ok: false, status: 503, headers };
+  };
+  const partial = await run(`
+    ESI_RETRY_MIN_DELAY_MS = 0;
+    ssoChars = ["alpha", "beta"].map((accessToken, i) => ({
+      characterId: i + 1, accessToken, expiresAt: Date.now() + 3600_000, scopes: [MARKET_STRUCTURE_SCOPE]
+    }));
+    const orders = ssoChars.map(({ characterId }) => ({
+      order_id: 9 + characterId, type_id: 2929, location_id: ${CITADEL}, region_id: 10000047, characterId
+    }));
+    const alone = {}, together = {};
+    const warnings = await fetchStructureBooksInto(alone, orders.slice(0, 1));
+    const fallback = await fetchStructureBooksInto(together, orders);
+    const publicBooks = { 10000047: { 2929: {
+      sell: [{ orderId: 10, locationId: ${CITADEL}, price: 5_485_000, remain: 183 }], buy: []
+    } } };
+    const mixed = await fetchStructureBooksInto(publicBooks,
+      [orders[0], { ...orders[0], order_id: 14, type_id: 35 }]);
+    return { warnings, alone, fallback, result: together[10000047]?.[2929], mixed };
+  `, { fetch: interrupted });
+  check("interrupted structure book is discarded and warns once",
+        !partial.alone[10000047] && partial.warnings.length === 1);
+  check("a second character can recover the complete book after a page failure",
+        partial.fallback.length === 0 && partial.result?.sell.length === 0 &&
+        partial.result?.buy[0]?.orderId === 13);
+  check("public data for one item cannot hide the failure of another", partial.mixed.length === 1);
+
   summary("structure-books");
 })();

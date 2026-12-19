@@ -1845,83 +1845,95 @@ function jitaRefPrice(sellBook, buyBook) {
 const JITA_REGION = 10000002, JITA_44 = 60003760;
 
 
-// Per-type region query beats a full-region scan by orders of magnitude when we
-// only care about the handful of types the user actually has orders for.
-async function fetchJitaBooksForTypes(typeIds) {
+// Market pages are unsorted. A missing page can hide a better offer or skew
+// the volume-weighted reference. Only publish a book once every page loaded.
+async function fetchMarketPages(url, init) {
+  const rows = [];
+  let pages = 1;
+  try {
+    for (let page = 1; page <= pages; page++) {
+      const r = await esiFetchRetry(`${url}&page=${page}`, { init });
+      if (!r?.ok) return null;
+      const reported = Number(r.headers?.get?.("X-Pages") ?? pages);
+      if (!Number.isSafeInteger(reported) || reported < 1) return null;
+      if (page > 1 && reported !== pages) return null;  // changed mid-refresh
+      pages = reported;
+      const batch = await r.json();
+      if (!Array.isArray(batch) || (pages > 1 && !batch.length)) return null;
+      if (batch.some(o => !Number.isFinite(o?.price) || o.price <= 0 ||
+                          !Number.isFinite(o.volume_remain) || o.volume_remain <= 0 ||
+                          typeof o.is_buy_order !== "boolean")) return null;
+      rows.push(...batch);
+    }
+    return rows;
+  } catch { return null; }
+}
+
+
+// Sorting after the last page keeps the best offer at the head even when
+// callers later filter a region book to a single station.
+async function fetchRegionBook(regionId, typeId, stationId = null) {
+  const rows = await fetchMarketPages(
+    `${ESI}/markets/${regionId}/orders/?type_id=${typeId}&order_type=all&datasource=tranquility`);
+  if (rows === null) return null;
+  const out = { sell: [], buy: [] };
+  for (const o of rows) {
+    if (!Number.isSafeInteger(o.location_id)) return null;
+    // The Jita reference only weighs prices. Rival comparisons also need
+    // every order ID to distinguish competitors from our own characters.
+    if (stationId == null && !Number.isSafeInteger(o.order_id)) return null;
+    if (stationId != null && o.location_id !== stationId) continue;
+    (o.is_buy_order ? out.buy : out.sell).push(
+      { price: o.price, remain: o.volume_remain, locationId: o.location_id, orderId: o.order_id });
+  }
+  out.sell.sort((a, b) => a.price - b.price);
+  out.buy.sort((a, b) => b.price - a.price);
+  return out;
+}
+
+
+async function fetchJitaBooksForTypes(typeIds, warnings = []) {
   const books = {};
   const BATCH = 10;
   const unique = [...new Set(typeIds)];
+  let failed = 0;
   for (let i = 0; i < unique.length; i += BATCH) {
     await Promise.all(unique.slice(i, i + BATCH).map(async typeId => {
-      const out = { sell: [], buy: [] };
-      books[typeId] = out;
-      try {
-        const r = await esiFetchRetry(
-          `${ESI}/markets/${JITA_REGION}/orders/?type_id=${typeId}&order_type=all&datasource=tranquility`);
-        if (!r?.ok) return;
-        for (const o of await r.json()) {
-          if (o.location_id !== JITA_44) continue;   // Jita 4-4 only — the hub, not the region
-          (o.is_buy_order ? out.buy : out.sell).push({ price: o.price, remain: o.volume_remain });
-        }
-        out.sell.sort((a, b) => a.price - b.price);
-        out.buy.sort((a, b) => b.price - a.price);
-      } catch {}
+      const book = await fetchRegionBook(JITA_REGION, typeId, JITA_44);
+      if (!book) failed++;
+      books[typeId] = book ?? { sell: [], buy: [] };
     }));
   }
+  if (failed) warnings.push(`Jita reference unavailable for ${failed} of ${unique.length} items`);
   return books;
 }
 
 
-// Region-wide books for a set of (regionId, typeId) pairs — unlike
-// fetchJitaBooksForTypes, NOT filtered to one station: a region can hold many
-// stations the user has orders in, so the caller filters by locationId per
-// order. Sorting the whole region book once (best-first) is preserved under
-// any later locationId filter, since it's still a total order on price.
-async function fetchRegionBooksForPairs(pairs) {
+async function fetchRegionBooksForPairs(pairs, warnings = []) {
   const books = {};
   const unique = [...new Map(pairs.map(p => [`${p.regionId}:${p.typeId}`, p])).values()];
   const BATCH = 10;
+  let failed = 0;
   for (let i = 0; i < unique.length; i += BATCH) {
     await Promise.all(unique.slice(i, i + BATCH).map(async ({ regionId, typeId }) => {
-      const out = { sell: [], buy: [] };
-      (books[regionId] ??= {})[typeId] = out;
-      try {
-        const r = await esiFetchRetry(
-          `${ESI}/markets/${regionId}/orders/?type_id=${typeId}&order_type=all&datasource=tranquility`);
-        if (!r?.ok) return;
-        for (const o of await r.json()) {
-          (o.is_buy_order ? out.buy : out.sell).push(
-            { price: o.price, remain: o.volume_remain, locationId: o.location_id, orderId: o.order_id });
-        }
-        out.sell.sort((a, b) => a.price - b.price);
-        out.buy.sort((a, b) => b.price - a.price);
-      } catch {}
+      const book = await fetchRegionBook(regionId, typeId);
+      if (!book) failed++;
+      (books[regionId] ??= {})[typeId] = book ?? { sell: [], buy: [] };
     }));
   }
+  if (failed) warnings.push(`Incomplete regional market data for ${failed} of ${unique.length} books`);
   return books;
 }
 
 
-// One structure's entire market book, paginated. Returns null — not [] — when
-// this character can't read it (no market access, expired session, ESI error),
-// so the caller can tell "no access, try another character" apart from "access
-// granted, the book really is empty" and fall through accordingly.
+// A null result lets the caller try another character when any page failed.
 async function fetchStructureOrders(rec, structureId) {
   const token = await getAccessTokenFor(rec);
   if (!token) return null;
   const auth = { headers: { Authorization: `Bearer ${token}` } };
-  const url = page => `${ESI}/markets/structures/${structureId}/?datasource=tranquility&page=${page}`;
-  try {
-    const first = await fetch(url(1), auth);
-    if (!first.ok) return null;                       // 403 = no access as this character
-    let rows = await first.json();
-    const pages = parseInt(first.headers.get("X-Pages") || "1");
-    for (let p = 2; p <= pages; p++) {
-      const r = await fetch(url(p), auth);
-      if (r.ok) rows = rows.concat(await r.json());
-    }
-    return rows;
-  } catch { return null; }
+  const rows = await fetchMarketPages(`${ESI}/markets/structures/${structureId}/?datasource=tranquility`, auth);
+  if (rows?.some(o => !Number.isSafeInteger(o.order_id) || !Number.isSafeInteger(o.type_id))) return null;
+  return rows;
 }
 
 
@@ -1973,13 +1985,9 @@ async function fetchStructureBooksInto(regionBooks, orders) {
       }
       return;                                          // loaded — don't burn requests on the rest
     }
-    // A PUBLIC structure's orders already arrive via the region feed
-    // (fetchRegionBooksForPairs), independently of whether any of our
-    // characters can read the structure directly — so if the authenticated
-    // read above failed but the public feed already populated this exact
-    // structure's book for one of our types, vs Best % is populated and there
-    // is nothing to warn about.
-    const alreadyPublic = [...typeIds].some(typeId => {
+    // Only suppress the warning when the public feed covers every type we
+    // need at this structure. One public book can't stand in for another.
+    const alreadyPublic = [...typeIds].every(typeId => {
       const out = regionBooks[regionId]?.[typeId];
       return out && (out.sell.some(o => o.locationId === structureId) ||
                      out.buy.some(o => o.locationId === structureId));
@@ -2192,11 +2200,12 @@ async function refreshOrders() {
     // Everything below only needs `orders`, and none of the four depend on each
     // other — one round trip instead of four.
     const typeIds = [...new Set(orders.map(o => o.type_id))];
+    const marketWarnings = [];
     const [books, region, locationNames, typeNameIds] = await Promise.all([
-      fetchJitaBooksForTypes(typeIds),
+      fetchJitaBooksForTypes(typeIds, marketWarnings),
       (async () => {
         const regionBooks = await fetchRegionBooksForPairs(
-          orders.map(o => ({ regionId: o.region_id, typeId: o.type_id })));
+          orders.map(o => ({ regionId: o.region_id, typeId: o.type_id })), marketWarnings);
         // Structure books merge into the region books, so this is sequenced
         // after that fetch rather than run alongside it.
         const warnings = await fetchStructureBooksInto(regionBooks, orders);
@@ -2219,7 +2228,7 @@ async function refreshOrders() {
       regionBooks: region.regionBooks,
       names,
       typeNames,
-      warnings: [...ow, ...ww, ...region.warnings],
+      warnings: [...ow, ...ww, ...marketWarnings, ...region.warnings],
       loadedAt: Date.now(),
     };
     renderOrdersTable();   // table goes live before the dashboard data lands
