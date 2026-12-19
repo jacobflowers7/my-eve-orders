@@ -6,7 +6,8 @@ A standalone market-order manager for EVE Online. Single-file, no build step, no
 
 - Logs in as multiple EVE characters, across multiple accounts, at once.
 - Shows every active market order for every logged-in character: your price, weighted-average cost basis, live Jita reference price, how far you are off the best competing offer at the order's own station, and a markup-driven target price.
-- Click any Avg Cost to see exactly which purchases are contributing to it.
+- Click Avg Cost to see the contributing purchases or the imported average used when purchase records are missing.
+- Compare current margin and profit with projected values at your target price.
 - Exports everything to a real Excel workbook — with live formulas, not a static snapshot. Edit the Global Markup %, Broker Fee %, or Sales Tax % cells in Excel and every row recalculates.
 
 ## Hard constraint
@@ -43,17 +44,23 @@ Register your own application at [developers.eveonline.com/applications](https:/
 
 ## The "vs Best %" column
 
-How far your price sits from the **best** live offer on your own side at your order's own station — lowest sell if you're selling, highest buy if you're buying. Your own order is included in that comparison, so:
+The comparison uses the lowest competing sell or highest competing buy at your station. It excludes every order loaded from your characters, even when a table filter hides one of them. Log in all trading characters and check refresh warnings. Orders from a character whose orders could not be loaded may appear as rivals.
 
-- **0%** means you're tied with real competitors for the best price — nothing has beaten you, but someone else is also listed there.
-- **"solo"** means nobody else is even listed at that station on that side. It's a different state from 0%: you haven't beaten anyone, there's just no competition to beat.
-- **Positive** on a sell order: someone is undercutting you, by that much.
-- **Negative** on a buy order: someone is outbidding you, by that much.
-- **Blank** only when the station's order book can't be read at all.
+| Display | Meaning |
+|---|---|
+| Green | You lead. A negative sell gap or positive buy gap shows how far ahead you are. |
+| Amber 0.0% | A rival matches your exact price. |
+| Red | A rival has undercut your sell order or outbid your buy order. |
+| solo | Your orders are the only ones listed on that side of the market at this station. |
+| — | The market data is unavailable, incomplete, or missing your own order. |
 
-That last case is why `esi-markets.structure_markets.v1` matters. ESI's public `/markets/{region_id}/orders/` feed covers NPC stations and structures whose market is set to public — but **not** access-restricted citadels. If you trade out of an alliance-only structure, its entire book is invisible to the public feed (Providence's whole public feed is 42 orders; Jita's is 412 pages), so without that scope this column stays empty for every order you have there. With it, the app reads each such structure directly, authenticated as a character who has market access.
+The app reads all pages before comparing prices or calculating the Jita reference. If a page fails, it discards the incomplete book and warns you. A complete alternative feed can still supply a structure's prices.
 
-If none of your logged-in characters can read a structure's market, the app says so in the warnings line rather than silently showing a blank.
+Access-restricted citadels require `esi-markets.structure_markets.v1`. The app tries the characters with orders at that structure until one can read its full market.
+
+## Projected margin and profit
+
+For a sell order, **Proj. Margin %** and **Proj. Profit** show what you would earn at **Target** after broker fees and sales tax. Profit covers the remaining quantity. Change the global markup or an item's override to compare outcomes against today's posted price. Both columns are sortable and recalculate in the exported workbook. They stay blank in the app for buys, missing Jita references and unusable cost estimates.
 
 ## Filtering the table
 
@@ -76,7 +83,7 @@ This tool keeps its own copy. Every refresh walks the transaction feed backward 
 **The cache lives in your browser only.** Clearing site data, switching browsers, or moving to a new machine wipes it — and anything older than EVE's window can never be re-fetched. So back it up:
 
 - **⬇ Backup to JSON** — downloads every cached transaction as a `.json` file.
-- **⬆ Restore from file** — merges a backup back in. Imports are additive and deduplicated by character + transaction id, so restoring on top of an existing cache (or restoring the same file twice) never double-counts.
+- **⬆ Restore from file** — merges a backup back in. Imports are deduplicated by character and transaction ID. Transactions and recovered averages are saved together. Keep the original backup if the browser reports a storage error.
 
 Open **Purchase History** next to the Export button to see what's cached: record count, oldest and newest dates, per-character breakdown, and a filterable table. It also warns when a character's history walk is unfinished after an interrupted sync.
 
@@ -96,7 +103,7 @@ The main **⬇ Export to Excel** now includes a **Purchase History** sheet along
 bash tests/run.sh
 ```
 
-Pure logic (cost-basis engine, pricing formulas, Excel export planning, etc.) is unit tested directly against the app's own inline script. ESI/browser-only code (auth flow, IndexedDB, live rendering) is verified manually in a real browser — see commit history for the verification notes from when this was extracted.
+The Node tests run the app's inline script with simulated ESI responses, storage and DOM elements. Workbook tests write and read actual XLSX bytes with the bundled SheetJS library. No live account is needed.
 
 ## Origin
 

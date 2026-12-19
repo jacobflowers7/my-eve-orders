@@ -1,6 +1,14 @@
 // from_id walk: pagination, overlap stop, stale-char null, and gap tracking
 // across an interrupted sync (mid-walk failure must be resumable, never lost).
-const { run, check, summary } = require("./harness");
+const { run: runApp, check, summary } = require("./harness");
+
+// These tests model successful persistence while varying the network. Real
+// commit and failure paths are covered by purchase-history-restore.test.js.
+const run = (body, overrides) => runApp(`
+  idbTxAll = async () => [];
+  idbWriteHistory = async () => {};
+  ${body}
+`, overrides);
 
 const mkRow = (id, d) => ({ transaction_id: id, date: d, type_id: 34, quantity: 1,
                             unit_price: 5, is_buy: true, location_id: 60003760 });

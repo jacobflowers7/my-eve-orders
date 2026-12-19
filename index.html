@@ -80,6 +80,11 @@
       padding: 0 6px;
     }
     .control-group { display: flex; flex-direction: column; gap: 4px; }
+    .controls .control-group { max-width: 100%; }
+    #sso-char-list { flex-wrap: wrap; }
+    #dash-section { flex: 1 1 300px; align-self: stretch; }
+    #dash-wallets { min-width: min(210px, 100%); }
+    #dash-activity { min-width: min(260px, 100%); max-width: 100%; overflow-x: auto; }
     .control-group label {
       font-size: 10px;
       text-transform: uppercase;
@@ -271,6 +276,7 @@
       overflow-x: auto;
       padding: 0 24px 24px;
     }
+    #orders-table :is(th, td) { padding-inline: 7px; }
 
     /* ── Shopping list ── */
     .shop-input {
@@ -298,11 +304,11 @@
   <fieldset class="ctl-section">
   <legend>Fees</legend>
   <div class="control-group">
-    <label title="Used to net sell-order margins against your average cost">Broker Fee (%)</label>
+    <label for="broker-fee" title="Used to net sell-order margins against your average cost">Broker Fee (%)</label>
     <input type="number" id="broker-fee" value="3.0" min="0" max="10" step="0.1" onchange="saveFees()" />
   </div>
   <div class="control-group">
-    <label title="Used to net sell-order margins against your average cost">Sales Tax (%)</label>
+    <label for="sales-tax" title="Used to net sell-order margins against your average cost">Sales Tax (%)</label>
     <input type="number" id="sales-tax" value="3.6" min="0" max="10" step="0.1" onchange="saveFees()" />
   </div>
   </fieldset>
@@ -323,10 +329,10 @@
     <span id="sso-char-list" style="display:none;align-items:center;gap:6px"></span>
   </div>
   </fieldset>
-  <fieldset class="ctl-section" id="dash-section" style="flex:1;align-self:stretch">
+  <fieldset class="ctl-section" id="dash-section">
   <legend>Wallets &amp; Activity</legend>
-  <div id="dash-wallets" style="min-width:210px"></div>
-  <div id="dash-activity" style="min-width:260px"></div>
+  <div id="dash-wallets"></div>
+  <div id="dash-activity"></div>
   </fieldset>
 </div>
 
@@ -337,7 +343,7 @@
   <button id="purchase-history-btn" onclick="openPurchaseHistory()" class="tab-btn" style="border-color:var(--teal);color:var(--teal)"
           title="EVE only serves a rolling window of wallet transactions, roughly 30-90 days, and then the purchases behind your cost basis are gone for good. This cache keeps them — view it, back it up to a file, or restore it.">Purchase History</button>
   <div class="control-group">
-    <label title="Default markup over the Jita reference; per-item overrides win. Sells target ref×(1+markup), buys ref×(1−markup).">Global Markup %</label>
+    <label for="orders-global-markup" title="Default markup over the Jita reference. Per-item overrides win. Sells target ref×(1+markup), buys ref×(1−markup).">Global Markup %</label>
     <input type="number" id="orders-global-markup" step="1" style="width:70px"
            onchange="setGlobalMarkup(parseFloat(this.value))" />
   </div>
@@ -1063,8 +1069,7 @@ function escHtml(s) {
 }
 
 
-// ── IndexedDB persistence (last scan survives a page refresh) ───────────────
-// Order books are far too big for localStorage; IndexedDB fits them fine.
+// ── IndexedDB persistence for the wallet ledger and imported averages ────────
 const IDB_NAME = "myOrders", IDB_TX_STORE = "walletTx", IDB_BASELINE_STORE = "costBaseline";
 // v2 adds costBaseline: average costs recovered from older spreadsheets, kept
 // as a fallback for items whose own purchase history has aged out of ESI.
@@ -1072,8 +1077,8 @@ const IDB_VERSION = 2;
 
 
 function idbOpen() {
-  return new Promise(res => {
-    if (typeof indexedDB === "undefined") return res(null);
+  return new Promise((resolve, reject) => {
+    if (typeof indexedDB === "undefined") return reject(new Error("Browser storage is unavailable."));
     const rq = indexedDB.open(IDB_NAME, IDB_VERSION);
     // Fires on first create AND on every upgrade, so each store is created only
     // when missing — creating an existing store name throws and would leave a
@@ -1089,9 +1094,17 @@ function idbOpen() {
     // never become the blocker. onblocked: another context holds the old
     // version open — without this handler neither onsuccess nor onerror ever
     // fires and every caller awaits forever.
-    rq.onsuccess = () => { rq.result.onversionchange = () => rq.result.close(); res(rq.result); };
-    rq.onblocked = () => res(null);
-    rq.onerror   = () => res(null); // persistence is best-effort
+    let blocked = false;
+    rq.onsuccess = () => {
+      if (blocked) return rq.result.close(); // the blocked request eventually succeeded
+      rq.result.onversionchange = () => rq.result.close();
+      resolve(rq.result);
+    };
+    rq.onblocked = () => {
+      blocked = true;
+      reject(new Error("Close other My EVE Orders tabs and try again."));
+    };
+    rq.onerror = () => reject(rq.error ?? new Error("Could not open browser storage."));
   });
 }
 
@@ -1133,34 +1146,47 @@ function mergeWalletTx(existing, incoming) {
 }
 
 
-async function idbStorePutMany(storeName, rows) {
+// Queue all requests synchronously, then wait for the transaction itself.
+// Even a successful put can be rolled back by a later error or a quota abort.
+async function idbTransaction(stores, mode, queue) {
   const db = await idbOpen();
-  if (!db) return;
-  return new Promise(res => {
-    const tx = db.transaction(storeName, "readwrite");
-    rows.forEach(r => tx.objectStore(storeName).put(r)); // put = idempotent on key
-    tx.oncomplete = () => { db.close(); res(); };
-    tx.onerror    = () => { db.close(); res(); };
+  try {
+    await new Promise((resolve, reject) => {
+      const tx = db.transaction(stores, mode);
+      tx.oncomplete = () => resolve();
+      tx.onabort = tx.onerror = e => reject(tx.error ?? e?.target?.error ?? new Error("Browser storage transaction failed."));
+      try { queue(tx); }
+      catch (err) {
+        tx.abort(); // synchronous put failures must roll back earlier requests too
+        reject(err);
+      }
+    });
+  } finally {
+    db.close();
+  }
+}
+
+
+async function idbWriteHistory(rows, baseline = []) {
+  // A backup can contain both kinds of data. Restore it all or none of it.
+  await idbTransaction([IDB_TX_STORE, IDB_BASELINE_STORE], "readwrite", tx => {
+    const ledger = tx.objectStore(IDB_TX_STORE);
+    const averages = tx.objectStore(IDB_BASELINE_STORE);
+    for (const row of rows) ledger.put(row);
+    for (const b of baseline) averages.put(b);
   });
 }
 
 
 async function idbStoreAll(storeName) {
-  const db = await idbOpen();
-  if (!db) return [];
-  return new Promise(res => {
-    const tx = db.transaction(storeName, "readonly");
-    const rq = tx.objectStore(storeName).getAll();
-    rq.onsuccess = () => { db.close(); res(rq.result ?? []); };
-    rq.onerror   = () => { db.close(); res([]); };
-  });
+  let request;
+  await idbTransaction(storeName, "readonly", tx => { request = tx.objectStore(storeName).getAll(); });
+  return request.result;
 }
 
 
-async function idbTxPutMany(rows)       { return idbStorePutMany(IDB_TX_STORE, rows); }
-async function idbTxAll()               { return idbStoreAll(IDB_TX_STORE); }
-async function idbBaselinePutMany(rows) { return idbStorePutMany(IDB_BASELINE_STORE, rows); }
-async function idbBaselineAll()         { return idbStoreAll(IDB_BASELINE_STORE); }
+async function idbTxAll()       { return idbStoreAll(IDB_TX_STORE); }
+async function idbBaselineAll() { return idbStoreAll(IDB_BASELINE_STORE); }
 
 
 // ── Purchase-history cache ───────────────────────────────────────────────────
@@ -1417,14 +1443,14 @@ function applyCostBaseline(basis, baseline, typeNames) {
     if (!b) continue;
     byName.set(b.key ?? costBaselineKey(b.typeName), b);
   }
-  for (const tid of Object.keys(out)) {
-    const b = out[tid];
-    if (b.avgCost != null) continue;      // real history already covers this type
-    const name = typeNames?.[tid];
-    if (!name) continue;                  // can't match a name we don't have
+  // A type whose last buy aged out has no basis entry, even if sells remain.
+  for (const [tid, name] of Object.entries(typeNames ?? {})) {
+    if (!name || out[tid]?.avgCost != null) continue;
     const bl = byName.get(costBaselineKey(name));
-    if (!bl || !(Number(bl.avgCost) > 0)) continue;
-    b.avgCost = Number(bl.avgCost);
+    const avg = Number(bl?.avgCost);
+    if (!Number.isFinite(avg) || avg <= 0) continue;
+    const b = out[tid] ??= { unitsOnHand: 0, totalCost: 0 };
+    b.avgCost = avg;
     b.fromBaseline = true;
     b.baselineAsOf = bl.asOf ?? null;
     // Deliberately not flagged partial: the number is an approximation, but it's
@@ -1562,7 +1588,13 @@ const WALLET_GAPS_KEY = "myOrders.walletSyncGaps";
 
 
 async function syncAllWalletTx() {
-  const existing = await idbTxAll();
+  let existing;
+  let cacheAvailable = true;
+  try { existing = await idbTxAll(); }
+  catch {
+    existing = ordersState.ledger ?? [];
+    cacheAvailable = false;
+  }
   const knownKeys = new Set(existing.map(r => r.key));
   const warnings = [];
   let incoming = [];
@@ -1630,9 +1662,17 @@ async function syncAllWalletTx() {
     }
   }
 
-  try { localStorage.setItem(WALLET_GAPS_KEY, JSON.stringify(gaps)); } catch {}
   const { merged } = mergeWalletTx(existing, incoming);
-  if (incoming.length) await idbTxPutMany(incoming);
+  if (cacheAvailable && incoming.length) {
+    try { await idbWriteHistory(incoming); }
+    catch { cacheAvailable = false; }
+  }
+  if (cacheAvailable) {
+    // Never advance the resume points past rows that failed to commit.
+    try { localStorage.setItem(WALLET_GAPS_KEY, JSON.stringify(gaps)); } catch {}
+  } else {
+    warnings.push("Wallet history could not be saved in this browser. Keep the tab open and retry Refresh Orders.");
+  }
   return { ledger: merged, warnings };
 }
 
@@ -2216,7 +2256,10 @@ async function refreshOrders() {
     ]);
     const names = Object.assign(locationNames, typeNameIds);
     const typeNames = Object.fromEntries(typeIds.map(t => [t, names[t] ?? `Type ${t}`]));
-    const baseline = await idbBaselineAll();
+    const baseline = await idbBaselineAll().catch(() => {
+      ww.push("Could not read imported average costs. Using the last loaded averages.");
+      return ordersState.baseline;
+    });
     ordersState = {
       orders,
       // A recovered average only fills types the ledger can no longer price —
@@ -2318,8 +2361,13 @@ async function openCostBasisDetail(typeId) {
   title.textContent = `Cost Basis — ${ordersState.typeNames[typeId] ?? `Type ${typeId}`}`;
   document.getElementById("cost-basis-modal").style.display = "flex";
 
+  const basis = ordersState.basis[typeId];
+  if (basis?.fromBaseline) {
+    body.innerHTML = `<p>Imported average cost of <strong>${money(basis.avgCost)} ISK</strong> per unit. The saved history has no purchases to calculate a current average for this item.</p>`;
+    return;
+  }
   if (!buys.length) {
-    body.innerHTML = `<p style="color:var(--text-dim);font-size:11px">No buy transactions on record for this item — its average is n/a for a reason other than a full sell-out (see the badge on that row).</p>`;
+    body.innerHTML = "<p>No purchases currently contribute to this item's average cost.</p>";
     return;
   }
 
@@ -2335,7 +2383,7 @@ async function openCostBasisDetail(typeId) {
   // without fully clearing the position (see contributingBuys).  Recomputing
   // it here would silently disagree with the number this modal was opened to
   // explain.
-  const avgCost = ordersState.basis[typeId]?.avgCost ?? null;
+  const avgCost = basis?.avgCost ?? null;
   const rows = buys.map(r => {
     const charName = ssoChars.find(c => c.characterId === r.characterId)?.characterName ?? `Character ${r.characterId}`;
     const corpTag = r.isPersonal === false
@@ -2397,7 +2445,15 @@ async function openPurchaseHistory() {
   document.getElementById("purchase-history-body").innerHTML =
     `<p style="color:var(--text-dim);font-size:11px">Loading cached history…</p>`;
 
-  const rows = await idbTxAll();
+  let rows;
+  try { rows = await idbTxAll(); }
+  catch (e) {
+    if (gen !== phRenderGen) return;
+    for (const part of ["summary", "filters", "actions"])
+      document.getElementById("purchase-history-" + part).textContent = "";
+    document.getElementById("purchase-history-body").textContent = `Could not read purchase history. ${e.message}`;
+    return;
+  }
   if (gen !== phRenderGen) return;
   phState.rows = rows;
 
@@ -2459,7 +2515,10 @@ function renderPurchaseHistory() {
   const gapCount = Object.values(gaps).filter(v => Array.isArray(v) ? v.length : v != null).length;
 
   const warn = [];
-  if (!stats.count) warn.push("Nothing cached yet — click <strong>Refresh Orders</strong> to start recording purchases.");
+  if (ordersState.baseline?.length)
+    warn.push(`Recovered averages for ${fmt(ordersState.baseline.length)} item(s). Choose <strong>Backup to JSON</strong> to keep a copy.`);
+  else if (!stats.count)
+    warn.push("Nothing cached yet — click <strong>Refresh Orders</strong> to start recording purchases.");
   if (gapCount) warn.push(`${gapCount} character(s) have an unfinished history walk from an interrupted sync — refresh to resume it.`);
   if (stats.oldest != null && Date.now() - stats.oldest > 90 * 86400e3)
     warn.push(`Oldest cached purchase is ${phFormatDate(stats.oldest)} — older than EVE's own window, so this cache is the only copy that exists. Export a backup.`);
@@ -2492,7 +2551,7 @@ function renderPurchaseHistory() {
 
   actions.innerHTML = `
     <button class="tab-btn" style="border-color:var(--gold);color:var(--gold)" onclick="exportPurchaseHistoryJson()"
-            title="Download every cached transaction as a JSON file — the only way to get this history back if the browser's storage is cleared">⬇ Backup to JSON</button>
+            title="Download all cached transactions and recovered averages as a JSON file">⬇ Backup to JSON</button>
     <button class="tab-btn" style="border-color:var(--gold);color:var(--gold)" onclick="pickPurchaseHistoryFile()"
             title="Restore a backup, or recover average costs from an older EVE Orders spreadsheet">⬆ Restore from file</button>
     <button class="tab-btn" style="border-color:var(--gold);color:var(--gold)" onclick="exportPurchaseHistoryExcel()"
@@ -2568,10 +2627,12 @@ function downloadJsonFile(filename, text) {
 
 
 async function exportPurchaseHistoryJson() {
-  const rows = await idbTxAll();
-  if (!rows.length) { alert("No purchase history cached yet — click Refresh Orders to start recording."); return; }
+  let rows, baseline;
+  try { [rows, baseline] = await Promise.all([idbTxAll(), idbBaselineAll()]); }
+  catch (e) { alert(`Could not read purchase history. ${e.message}`); return; }
+  if (!rows.length && !baseline.length) { alert("No purchase history cached yet — click Refresh Orders to start recording."); return; }
   const charNames = Object.fromEntries(ssoChars.map(c => [c.characterId, c.characterName]));
-  const payload = buildPurchaseHistoryExport(rows, charNames, new Date().toISOString(), await idbBaselineAll());
+  const payload = buildPurchaseHistoryExport(rows, charNames, new Date().toISOString(), baseline);
   downloadJsonFile(`eve-purchase-history-${new Date().toISOString().slice(0, 10)}.json`,
                    JSON.stringify(payload, null, 2));
 }
@@ -2579,7 +2640,9 @@ async function exportPurchaseHistoryJson() {
 
 async function exportPurchaseHistoryExcel() {
   if (typeof XLSX === "undefined") { alert("The Excel export library failed to load."); return; }
-  const rows = await idbTxAll();
+  let rows;
+  try { rows = await idbTxAll(); }
+  catch (e) { alert(`Could not read purchase history. ${e.message}`); return; }
   if (!rows.length) { alert("No purchase history cached yet — click Refresh Orders to start recording."); return; }
   const wb = XLSX.utils.book_new();
   XLSX.utils.book_append_sheet(wb, purchaseHistoryWorksheet(rows), "Purchase History");
@@ -2614,12 +2677,28 @@ async function handlePurchaseHistoryFile(input) {
 // Rebuilds cost basis from what's on disk and repaints both the table and the
 // history panel, so an import is visible immediately without a network refresh.
 async function reloadLedgerIntoState() {
-  const { merged } = mergeWalletTx(await idbTxAll(), []);
+  const [rows, baseline] = await Promise.all([idbTxAll(), idbBaselineAll()]);
+  const { merged } = mergeWalletTx(rows, []);
   ordersState.ledger = merged;
-  ordersState.baseline = await idbBaselineAll();
-  ordersState.basis = applyCostBaseline(computeCostBasis(merged), ordersState.baseline, ordersState.typeNames);
+  ordersState.baseline = baseline;
+  ordersState.basis = applyCostBaseline(computeCostBasis(merged), baseline, ordersState.typeNames);
   renderOrdersTable();
   if (document.getElementById("purchase-history-modal")?.style?.display === "flex") await openPurchaseHistory();
+}
+
+
+async function restorePurchaseHistory(rows, baseline, skipped) {
+  await idbWriteHistory(rows, baseline);
+  try { await reloadLedgerIntoState(); }
+  catch (e) {
+    alert(`History saved, but the page could not reload it. Refresh and try again. ${e.message}`);
+    return;
+  }
+  const parts = [];
+  if (rows.length)     parts.push(`${fmt(rows.length)} transaction(s) restored`);
+  if (baseline.length) parts.push(`${fmt(baseline.length)} average cost(s) recovered`);
+  if (skipped)         parts.push(`${fmt(skipped)} malformed row(s) skipped`);
+  alert(`Import complete — ${parts.join(", ")}.`);
 }
 
 
@@ -2627,14 +2706,7 @@ async function importPurchaseHistoryRecords(payload, label) {
   const { rows, baseline, errors, skipped } = parsePurchaseHistoryImport(payload);
   if (errors.length) { alert(errors[0]); return; }
   if (!rows.length && !baseline.length) { alert(`No usable records found in ${label}.`); return; }
-  if (rows.length)     await idbTxPutMany(rows);
-  if (baseline.length) await idbBaselinePutMany(baseline);
-  await reloadLedgerIntoState();
-  const parts = [];
-  if (rows.length)     parts.push(`${fmt(rows.length)} transaction(s) restored`);
-  if (baseline.length) parts.push(`${fmt(baseline.length)} average cost(s) recovered`);
-  if (skipped)         parts.push(`${fmt(skipped)} malformed row(s) skipped`);
-  alert(`Import complete — ${parts.join(", ")}.`);
+  await restorePurchaseHistory(rows, baseline, skipped);
 }
 
 
@@ -2645,7 +2717,8 @@ async function importPurchaseHistoryWorkbook(file) {
   if (typeof XLSX === "undefined") { alert("The Excel export library failed to load."); return; }
   const wb = XLSX.read(await file.arrayBuffer(), { type: "array" });
   const names = wb.SheetNames ?? [];
-  const aoaOf = n => XLSX.utils.sheet_to_json(wb.Sheets[n], { header: 1, raw: false, defval: "" });
+  // Display formatting can round distinct structure IDs to the same scientific notation.
+  const aoaOf = n => XLSX.utils.sheet_to_json(wb.Sheets[n], { header: 1, raw: true, defval: "" });
 
   let rows = [], skipped = 0;
   const baselineByName = new Map();
@@ -2653,7 +2726,8 @@ async function importPurchaseHistoryWorkbook(file) {
   for (const n of names) {
     const aoa = aoaOf(n);
     const res = parsePurchaseHistorySheet(aoa);
-    if (res.rows.length) { rows = rows.concat(res.rows); skipped += res.skipped; }
+    rows = rows.concat(res.rows);
+    skipped += res.skipped;
     for (const b of parseCostBaselineFromOrders(aoa)) baselineByName.set(b.key, b);
   }
 
@@ -2662,14 +2736,7 @@ async function importPurchaseHistoryWorkbook(file) {
     alert(`No purchase history found in ${file.name}. Expected a sheet with a "Transaction ID" column, or an orders sheet with an "Avg Cost" column.`);
     return;
   }
-  if (rows.length)     await idbTxPutMany(rows);
-  if (baseline.length) await idbBaselinePutMany(baseline);
-  await reloadLedgerIntoState();
-  const parts = [];
-  if (rows.length)     parts.push(`${fmt(rows.length)} transaction(s) restored`);
-  if (baseline.length) parts.push(`${fmt(baseline.length)} average cost(s) recovered`);
-  if (skipped)         parts.push(`${fmt(skipped)} unreadable row(s) skipped`);
-  alert(`Import complete — ${parts.join(", ")}.`);
+  await restorePurchaseHistory(rows, baseline, skipped);
 }
 
 
@@ -2968,7 +3035,7 @@ function renderOrdersTable() {
       <td class="col-num">${fmt(o.volume_remain)}<span style="color:var(--text-dim)">/${fmt(o.volume_total)}</span></td>
       <td class="col-num">${money(o.price)}</td>
       <td class="col-num">${r.avgCost != null
-        ? `<span style="cursor:pointer;text-decoration:underline dotted" title="Click to see the contributing purchases"
+        ? `<span style="cursor:pointer;text-decoration:underline dotted" title="Click to see how this cost was determined"
              onclick="openCostBasisDetail(${o.type_id})">${money(r.avgCost)}</span>`
         : "—"}${badge}</td>
       <td class="col-num">${r.ref != null ? money(r.ref) : "—"}</td>
@@ -3029,8 +3096,9 @@ function renderOrdersTable() {
 
   // Activity stats need no network: the ledger is durable in IndexedDB, so the
   // dashboard renders on load. Balances stay "—" until the first refresh.
-  const { merged } = mergeWalletTx(await idbTxAll(), []);
-  ordersState.baseline = await idbBaselineAll();
+  // Keep the login and refresh controls usable even if local storage is blocked.
+  const { merged } = mergeWalletTx(await idbTxAll().catch(() => []), []);
+  ordersState.baseline = await idbBaselineAll().catch(() => []);
   // Only seed from disk when nothing has been refreshed yet. A refresh computes
   // its own basis from the ledger it just fetched, and this bootstrap runs
   // async — recomputing here would overwrite that with the on-disk view.

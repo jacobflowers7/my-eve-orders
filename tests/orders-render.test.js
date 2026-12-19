@@ -156,6 +156,30 @@ function doc() {
     };
   `;
 
+  const projected = await run(`
+    ${setup}
+    ordersState.orders[1].is_buy_order = false;
+    ordersState.basis = { 34: {avgCost: 100}, 35: {avgCost: 110} };
+    for (const id of [34, 35]) ordersState.books[id].sell.push({price: 100, remain: 1});
+    const first = () => document.getElementById("orders-tbody").innerHTML.split("</tr>")[0];
+    setOrdersSort("projMargin");
+    const byMargin = first();
+    setOrdersSort("projProfit");
+    const byProfit = first();
+    setOrderMarkup(35, 0);
+    const afterOverride = first();
+    setOrdersSort("projProfit");
+    return {byMargin, byProfit, afterOverride, loss: first()};
+  `, {document: doc()});
+  check("projected margin sorts by percentage", projected.byMargin.includes("Tritanium") &&
+        projected.byMargin.includes(">20.0%<"));
+  check("projected profit sorts by remaining quantity times net profit per unit",
+        projected.byProfit.includes("Pyerite") && projected.byProfit.includes(">1.0 K<"));
+  check("changing the per-item markup updates the projected sort order immediately",
+        projected.afterOverride.includes("Tritanium"));
+  check("reversing the sort brings the projected loss to the top",
+        projected.loss.includes("Pyerite") && projected.loss.includes('profit-neg">−1.0 K<'));
+
   const d3 = doc();
   const r3 = await run(`
     ${setup}
@@ -218,7 +242,7 @@ function doc() {
     return { rows: (document.getElementById("orders-tbody").innerHTML.match(/<tr>/g) || []).length, msg: document.getElementById("orders-tbody").innerHTML };
   `, { document: d7 });
   check("a filter combination matching nothing shows the empty-filter message, not a blank table",
-        r7.rows === 1 && r7.msg.includes("No orders match the selected filters"));
+        r7.rows === 1 && r7.msg.includes("No orders match the selected filters") && r7.msg.includes('colspan="17"'));
 
   // Filtered to a character, then that character's orders vanish on refresh —
   // the filter must reset to "All", not silently hide everything with no cue.
@@ -268,6 +292,15 @@ function doc() {
         (r9.modalBody.match(/<tr>/g) || []).length === 2);
   check("modal footer shows the SAME weighted average as the table (166.67), not a naive re-average (150)",
         r9.modalBody.includes("166.67") && !r9.modalBody.includes(">150<"));
+
+  const details = await run(`
+    ordersState.basis = { 34: { fromBaseline: true, avgCost: 77.25 } };
+    ordersState.typeNames[34] = "Tritanium";
+    await openCostBasisDetail(34);
+    return document.getElementById("cost-basis-modal-body").innerHTML;
+  `, { document: doc() });
+  check("an imported average explains its source even when no buys remain",
+        /imported/i.test(details) && details.includes("77.25") && !details.includes("n/a"));
 
   summary("orders-render");
 })();
