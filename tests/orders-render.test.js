@@ -253,7 +253,7 @@ function doc() {
     return { rows: (document.getElementById("orders-tbody").innerHTML.match(/<tr>/g) || []).length, msg: document.getElementById("orders-tbody").innerHTML };
   `, { document: d7 });
   check("a filter combination matching nothing shows the empty-filter message, not a blank table",
-        r7.rows === 1 && r7.msg.includes("No orders match the selected filters") && r7.msg.includes('colspan="17"'));
+        r7.rows === 1 && r7.msg.includes("No orders match the selected filters") && r7.msg.includes('colspan="18"'));
 
   // Filtered to a character, then that character's orders vanish on refresh —
   // the filter must reset to "All", not silently hide everything with no cue.

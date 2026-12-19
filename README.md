@@ -47,7 +47,7 @@ Register your own application at [developers.eveonline.com/applications](https:/
 - **Focus** opens on **Needs repricing**. Undercut sells and outbid buys appear in descending order of impact, the absolute change in unit price multiplied by the quantity left. Choose **All orders** to see the rest. The small scale shows your listing as a dot, the rival as a ring and the target as a diamond. Each order has its own scale.
 - **Copy target** copies a plain number without commas or a currency suffix. Paste it in the EVE client. A copy confirmation leaves the order in the queue until a refresh shows a change. If clipboard access fails, select the value manually or retry.
 - **Details** opens beside the queue on large screens and fills the screen on phones. Select an order to inspect fees, cost, projected profit and the exact station. Use **Apply** to override the markup for that item across all characters. **Reset** restores the global rule.
-- **Table** starts with all orders and retains the 17 sortable or editable columns. Use **Columns** to choose a compact set or individual fields. The item stays visible while scrolling sideways. **Export all** includes every loaded order regardless of filters.
+- **Table** starts with all orders and includes 18 sortable or editable columns. Use **Columns** to choose a compact set or individual fields. The item stays visible while scrolling sideways. **Export all** includes every loaded order regardless of filters.
 
 Item thumbnails use the [EVE Image Server](https://developers.eveonline.com/docs/services/image-server/) with public type IDs. Missing images do not prevent pricing or copying.
 
@@ -75,7 +75,11 @@ The app reads all pages before comparing prices or calculating the Jita referenc
 
 Access-restricted citadels require `esi-markets.structure_markets.v1`. The app tries the characters with orders at that structure until one can read its full market.
 
-## Projected margin and profit
+## Breakeven price, margin and profit
+
+**Breakeven price** is the lowest valid sell price per unit that covers your average purchase cost after the broker fee and sales tax. The app divides average cost by `1 − broker fee rate − sales tax rate` and rounds up to a valid market tick. For example, 100 ISK in cost with a 3% broker fee and 3.6% sales tax requires a sell price of **107.10 ISK**. Separate relisting charges are excluded.
+
+Find it next to **Avg Cost** in Table, in Details on mobile, and in Focus on wide screens. The Excel column recalculates when you edit the cost or either fee. Buy orders and sells with missing or partial cost history have no breakeven figure. Changing fees leaves the one-tick copy target unchanged.
 
 For a sell order, **Proj. Margin %** and **Proj. Profit** show what you would earn at **Target** after broker fees and sales tax. Profit covers the remaining quantity. Both columns are sortable and recalculate in the exported workbook. They stay blank in the app for buys, unavailable targets and unusable cost estimates.
 

@@ -12,8 +12,14 @@ const { run, check, summary } = require("./harness");
     const sell = { is_buy_order: false, price: 130, volume_remain: 10, type_id: 34 };
     const buy  = { is_buy_order: true,  price: 90,  volume_remain: 10, type_id: 34 };
     const basis = { unitsOnHand: 100, totalCost: 10000, avgCost: 100, partial: false };
+    const withCost = (avgCost, feeRates = { brokerFee: .03, salesTax: .036 }) =>
+      deriveOrderRow({ ...sell, price: 100, volume_remain: 1000 }, {avgCost}, 100, rules, feeRates, 100.1, true);
 
     return {
+      exact: withCost(93.4),
+      breakPrices: [0.00934, 4.5, 93.4, 93.401, 934000, 54700000].map(c => withCost(c).breakeven),
+      invalidCost: [0, -1, null, Infinity, NaN].map(c => withCost(c).breakeven),
+      invalidFees: withCost(100, {brokerFee: .4, salesTax: .6}).breakeven,
       globalPct:   resolveMarkupPct(rules, 34),
       overridePct: resolveMarkupPct(rules, 35),
       sellRow:  deriveOrderRow(sell, basis, 100, rules, fees, null, true),
@@ -57,6 +63,18 @@ const { run, check, summary } = require("./harness");
   `);
 
   check("global markup resolves", r.globalPct === 20);
+  check("breakeven divides cost by the retained share and rounds up to the next market tick",
+        r.sellRow.breakeven === 106.4 && r.zeroFees.breakeven === 100);
+  check("breakeven is per unit and independent of rival, Jita, markup and market availability",
+        [r.beaten, r.noJita, r.override, r.noBestRef, r.noRef].every(row => row.breakeven === 106.4));
+  check("valid price ceiling works on both sides of a tick boundary and at high values",
+        JSON.stringify(r.breakPrices) === "[0.01,4.82,100,100.1,1000000,58570000]");
+  check("an exact breakeven tick produces no false loss from floating point error",
+        r.exact.breakeven === 100 && r.exact.projEstProfit === 0 && r.exact.estProfit === 0);
+  check("buy orders and partial or unknown costs have no breakeven",
+        [r.buyRow, r.partial, r.unknown].every(row => row.breakeven === null));
+  check("invalid costs and fees cannot produce a breakeven figure",
+        r.invalidCost.every(value => value === null) && r.invalidFees === null);
   check("per-item override wins", r.overridePct === 50);
   check("losing markup undercuts the rival and keeps its Jita comparison",
         r.beaten.jitaTarget === 120 && r.beaten.target === 109.9);

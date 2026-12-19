@@ -36,6 +36,8 @@ const { run, check, summary } = require("./harness");
       { o: noBasisSell, ref: 100, bestRef: null, avgCost: null, basisState: "unknown" },
       { o: sell, ref: 100, bestRef: 105, avgCost: 100, basisState: "known", vsBestState: "unreadable" },
       { o: sell, ref: null, bestRef: 105, avgCost: 100, basisState: "known", vsBestState: "beaten" },
+      { o: sell, ref: 100, bestRef: 105, avgCost: 100, basisState: "partial" },
+      { o: buy, ref: 100, bestRef: 105, avgCost: 100, basisState: "known" },
     ];
 
     const plan = buildOrdersExportPlan(rows, rules, fees, typeNames, locNames);
@@ -55,6 +57,7 @@ const { run, check, summary } = require("./harness");
       unreadableRival: plan.aoa[8][10],
       unreadableTargetFormula: byCell(8, 13),
       noRefProjProfitFormula: byCell(9, 19),
+      breakeven: rows.map((_, i) => byCell(5 + i, 20)?.f ?? plan.aoa[5 + i][20]),
       sellMarginFormula: byCell(5, 16),
       buyMarginFormula: byCell(6, 16),
       noBasisMarginFormula: byCell(7, 16),
@@ -74,10 +77,10 @@ const { run, check, summary } = require("./harness");
     };
   `);
 
-  check("header row matches the 20-column layout", JSON.stringify(r2.header) ===
+  check("breakeven is appended to the existing columns", JSON.stringify(r2.header) ===
     JSON.stringify(["Character","Item","Side","Station","Qty Remain","Qty Total","Your Price",
       "Avg Cost","Jita Ref","vs Jita %","Best Rival Offer","vs Best %","Markup %",
-      "Target","Delta","Impact","Margin %","Est. Profit","Proj. Margin %","Proj. Profit"]));
+      "Target","Delta","Impact","Margin %","Est. Profit","Proj. Margin %","Proj. Profit","Breakeven price"]));
   check("settings row holds global markup and fees as percent values",
         JSON.stringify(r2.settingsRow) === '["Global Markup %",20,"Broker Fee %",3,"Sales Tax %",3]');
 
@@ -139,5 +142,15 @@ const { run, check, summary } = require("./harness");
   check("vs Best % formula references the best-offer column", r2.vsBestFormula.f === 'IF(OR(K6="",K6<=0),"",(G6-K6)/K6*100)');
   check("delta formula rounds target minus price to cents", r2.deltaFormula.f === 'IF(N6="","",ROUND(N6-G6,2))');
   check("impact formula is abs(delta) times qty remain", r2.impactFormula.f === 'IF(O6="","",ABS(O6)*E6)');
+  const [known, buyUnknown, unknown, unreadable, noRef, partial, buyKnown] = r2.breakeven;
+  check("breakeven stays blank for buys and incomplete costs", [buyUnknown, unknown, partial, buyKnown].every(v => v === ""));
+  check("breakeven guards invalid costs, fees and prices outside safe cents",
+        known?.includes('OR(H6="",H6<=0,$D$3<0,$F$3<0,$D$3+$F$3>=100)') && known.includes(">90071992547409"));
+  const gross = "H6/(1-$D$3/100-$F$3/100)";
+  const magnitude = `INT(LOG10(${gross}))`;
+  check("breakeven preserves exact ticks and rounds fractional ticks upward at EVE precision",
+        known?.includes(`ROUNDUP(ROUND(${gross},13-${magnitude}),MIN(2,3-${magnitude}))`));
+  check("breakeven is per unit and independent of Jita, markup and rival data",
+        known && !/[EGIKMN]6/.test(known) && unreadable === known.replaceAll("H6", "H9") && noRef === known.replaceAll("H6", "H10"));
   summary("orders-export");
 })();

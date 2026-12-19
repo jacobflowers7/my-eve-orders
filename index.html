@@ -135,8 +135,8 @@
     .queue { overflow: clip }
     .order-grid {
       display: grid; align-items: center; padding: 0 20px; gap: 16px;
-      grid-template-columns: 1.65fr 1fr .69fr 1fr 1fr 1.46fr 1fr 1.36fr 16px;
-      grid-template-areas: "item place quantity mine rival comparison profit copy more"
+      grid-template-columns: 1.55fr 1fr minmax(78px,.72fr) 1fr 1fr 1.42fr minmax(104px,1fr) 1fr minmax(142px,1.36fr) 16px;
+      grid-template-areas: "item place quantity mine rival comparison breakeven profit copy more"
     }
     .order-grid > * { min-width: 0; overflow-wrap: anywhere }
     .order-grid .mine, .order-grid .rival, .copy-target b { font-variant-numeric: tabular-nums }
@@ -161,6 +161,7 @@
     .qty { grid-area: quantity }
     .mine { grid-area: mine }
     .rival { grid-area: rival }
+    .breakeven { grid-area: breakeven; text-align: right; font-variant-numeric: tabular-nums }
     .projection { grid-area: profit }
     .order-row .projection { font-weight: 500 }
     .projection small { font-weight: 400 }
@@ -196,7 +197,7 @@
         grid-template-areas: "item mine comparison copy";
       }
       [data-layout=details] .order-row { min-height: 75px }
-      [data-layout=details] .order-grid :is(.location,.qty,.rival,.projection,.signal span) { display: none }
+      [data-layout=details] .order-grid :is(.location,.qty,.rival,.breakeven,.projection,.signal span) { display: none }
       [data-layout=details] .compact-place { display: inline }
       [data-layout=details] .order-row .compact-pilot { display: block }
       [data-layout=details] .row-open { position: absolute; width: 1px; height: 1px; overflow: hidden; margin: 0 }
@@ -275,7 +276,7 @@
     @media (max-width: 1199px) {
       .order-grid { grid-template-columns: 1.6fr 1fr 1fr 1fr 1.35fr .95fr 1.45fr 16px;
         grid-template-areas: "item place mine rival comparison profit copy more" }
-      .order-grid .qty { display: none }
+      .order-grid :is(.qty,.breakeven) { display: none }
       .phone-qty { display: inline }
       #orders-filter-bar { display: none; grid-template-columns: repeat(4,minmax(0,1fr)); gap: 10px }
       #orders-filter-bar.expanded { display: grid }
@@ -699,7 +700,9 @@
         <div class="order-grid queue-labels" aria-hidden="true">
           <span>Item</span><span class="location">Station / pilot</span><span class="qty">Qty left</span>
           <span class="mine">Your price</span><span class="rival">Best rival</span>
-          <span class="comparison">Competition</span><span class="projection">Profit at target</span>
+          <span class="comparison">Competition</span>
+          <span class="breakeven" title="Lowest sell price that covers average cost, broker fee and sales tax">Breakeven price</span>
+          <span class="projection">Profit at target</span>
           <span class="action-cell">Copy target</span>
         </div>
         <div id="queue-list"></div>
@@ -716,6 +719,7 @@
         <th class="col-num" data-sort-key="qty" onclick="setOrdersSort('qty')" title="Volume remaining / total">Qty</th>
         <th class="col-num" data-sort-key="price" onclick="setOrdersSort('price')">Your price / rival</th>
         <th class="col-num" data-sort-key="avgCost" onclick="setOrdersSort('avgCost')" title="Weighted-average price paid, pooled across all characters">Avg Cost</th>
+        <th class="col-num" data-sort-key="breakeven" onclick="setOrdersSort('breakeven')" title="Lowest valid sell price that covers average cost, broker fee and sales tax">Breakeven price</th>
         <th class="col-num" data-sort-key="ref" onclick="setOrdersSort('ref')" title="Jita 4-4 sell price — 5% volume-weighted percentile of the sell book, so single-unit troll orders don't set it. Falls back to the buy side only when nothing is for sale at all.">Jita Ref</th>
         <th class="col-num" data-sort-key="vsJita" onclick="setOrdersSort('vsJita')" title="Your current posted price vs the Jita reference, right now — (price − ref) / ref × 100. Positive = priced above Jita. No cost-basis needed, so this stays populated even when Margin % is n/a.">vs Jita %</th>
         <th class="col-num" data-sort-key="vsBest" onclick="setOrdersSort('vsBest')" title="Your price compared with the best rival sell or buy order at this station. Green means you lead, amber means a tie and red means a rival leads. Solo means no rival is listed. A dash means the book is unavailable or out of date. Only orders from characters loaded here can be excluded, so log in all your trading characters.">vs Best %<br><span id="orders-filter-vsbest" onclick="event.stopPropagation()"></span></th>
@@ -782,7 +786,7 @@
         <input type="number" id="sales-tax" value="3.6" required min="0" max="10" step="any" onchange="updatePricingField(this)" />
       </label>
     </div>
-    <p>Sell margins and profit include both fees. Adjust these rates to match your skills and station.</p>
+    <p>Breakeven is the lowest sell price that covers your average cost and both fees. Adjust these rates to match your skills and station.</p>
     <label class="panel-check" for="corp-buys">
       <input type="checkbox" id="corp-buys" aria-describedby="corp-explanation" onchange="saveCorpBuysSetting()">
       Count corp-funded buys in average cost
@@ -2628,14 +2632,17 @@ function marketTickCents(cents) {
   return 10 ** Math.max(0, digits - 4);
 }
 
-function markupPrice(ref, markupPct, buy) {
-  if (!(ref > 0) || !Number.isFinite(markupPct)) return null;
-  const cents = ref * (buy ? 100 - markupPct : 100 + markupPct);
+function roundMarketCents(cents, round) {
   if (!Number.isFinite(cents) || cents <= 0) return null;
   const tick = marketTickCents(cents);
-  // Remove floating-point noise at half ticks before rounding once.
-  const rounded = Math.round(Number((cents / tick).toPrecision(14))) * tick;
+  // Remove floating-point noise at exact and half ticks before rounding once.
+  const rounded = round(Number((cents / tick).toPrecision(14))) * tick;
   return rounded > 0 && Number.isSafeInteger(rounded) ? rounded / 100 : null;
+}
+
+function markupPrice(ref, markupPct, buy) {
+  if (!(ref > 0) || !Number.isFinite(markupPct)) return null;
+  return roundMarketCents(ref * (buy ? 100 - markupPct : 100 + markupPct), Math.round);
 }
 
 function beatRival(price, buy) {
@@ -2673,20 +2680,30 @@ function deriveOrderRow(order, basisEntry, ref, rules, fees, bestRef, bookReadab
     ? Math.abs(target - jitaTarget) * order.volume_remain * (order.is_buy_order ? 1 : afterFees)
     : null;
 
+  let breakeven = null;
   let marginPct = null;
   let estProfit = null;
   let projMarginPct = null;
   let projEstProfit = null;
   if (order.is_buy_order) {
     if (ref != null && ref > 0) marginPct = (ref - order.price) / ref * 100;
-  } else if (basisState === "known" && avgCost != null && avgCost > 0) {
+  } else if (basisState === "known" && Number.isFinite(avgCost) && avgCost > 0) {
+    // Both fees are percentages of the sale price. Round up so the displayed
+    // tick covers the cost even when the exact threshold falls between ticks.
+    if (fees.brokerFee >= 0 && fees.salesTax >= 0 && afterFees > 0)
+      breakeven = roundMarketCents(avgCost * 100 / afterFees, Math.ceil);
+    const netProfit = price => {
+      const profit = price * afterFees - avgCost;
+      // Exact breakeven can otherwise show a tiny loss, amplified by quantity.
+      return Math.abs(profit) <= 4 * Number.EPSILON * avgCost ? 0 : profit;
+    };
     if (ref != null) {
-      const profitPerUnit = order.price * afterFees - avgCost;
+      const profitPerUnit = netProfit(order.price);
       marginPct = profitPerUnit / avgCost * 100;
       estProfit = profitPerUnit * order.volume_remain;
     }
     if (target != null) {
-      const profitAtTarget = target * afterFees - avgCost;
+      const profitAtTarget = netProfit(target);
       projMarginPct = profitAtTarget / avgCost * 100;
       projEstProfit = profitAtTarget * order.volume_remain;
     }
@@ -2708,7 +2725,7 @@ function deriveOrderRow(order, basisEntry, ref, rules, fees, bestRef, bookReadab
     :                            "winning";
   const isSolo = vsBestState === "solo";
 
-  return { jitaTarget, target, adjustmentCost, delta, impact, marginPct, estProfit, projMarginPct, projEstProfit,
+  return { jitaTarget, target, adjustmentCost, delta, impact, breakeven, marginPct, estProfit, projMarginPct, projEstProfit,
            vsJitaPct, vsBestPct, vsBestState, isSolo, avgCost, basisState, markupPct };
 }
 
@@ -2999,6 +3016,7 @@ function queueRow(r, index, split) {
       <div class="signal ${r.vsBestState}">${icon(stateIcon,14)}${label}<span>${escHtml(gap)}</span></div>
       ${split ? `<small>Rival &nbsp;${isk(r.bestRef)}</small>` : priceScale(r)}
     </div>
+    <div class="breakeven">${isk(r.breakeven)}</div>
     <div class="projection ${r.projEstProfit == null ? "" : r.projEstProfit >= 0 ? "profit-pos" : "profit-neg"}">
       ${projection}<small>${badge || margin}</small>
     </div>
@@ -3218,7 +3236,8 @@ function orderDetailsHtml(r, index, count, rules, fees) {
       </form>
       ${r.jitaTarget != null && r.jitaTarget !== target ? `<div class="detail-pair"><span class="muted">Jita target</span>${isk(r.jitaTarget)}</div>` : ""}
       <div class="detail-pair"><span class="muted">Average cost${basisNote ? ` · ${basisNote}` : ""}</span>${cost}</div>
-      ${o.is_buy_order ? "" : `<div class="detail-pair"><span class="muted">Broker fee + sales tax</span>${rate(fees.brokerFee * 100)} + ${rate(fees.salesTax * 100)}</div>`}
+      ${o.is_buy_order ? "" : `<div class="detail-pair"><span class="muted">Broker fee + sales tax</span>${rate(fees.brokerFee * 100)} + ${rate(fees.salesTax * 100)}</div>
+      <div class="detail-pair"><span class="muted">Breakeven price</span>${isk(r.breakeven)}</div>`}
       ${change == null || target == null ? "" : `<div class="detail-pair"><span class="muted">Price change per unit</span>
         <button type="button" class="btn plain" data-copy="${copyValue(change)}" data-label="Price change" aria-label="Copy price change ${isk(change)}">${change > 0 ? "+" : ""}${isk(change)} ${icon("copy", 14)}</button>
       </div>`}
@@ -3290,7 +3309,7 @@ function toggleColumns(open) {
   byId("column-options").hidden = !open;
 }
 
-// A per-session choice. All 17 columns and their sort keys stay in the table.
+// A per-session choice. All columns and their sort keys stay in the table.
 function setupColumns() {
   const heads = Array.from(byId("orders-table").querySelectorAll("th"));
   const picker = byId("column-options");
@@ -3834,6 +3853,7 @@ function buildOrdersExportPlan(rows, rules, fees, typeNames, locationNames) {
   const globalMarkupAddr = xlsxAddrAbs(ORDERS_XLSX_SETTINGS_ROW, 1);
   const brokerFeeAddr    = xlsxAddrAbs(ORDERS_XLSX_SETTINGS_ROW, 3);
   const salesTaxAddr     = xlsxAddrAbs(ORDERS_XLSX_SETTINGS_ROW, 5);
+  const afterFees = `(1-${brokerFeeAddr}/100-${salesTaxAddr}/100)`;
 
   const aoa = [];
   aoa[0] = ["EVE Orders Export"];
@@ -3843,7 +3863,7 @@ function buildOrdersExportPlan(rows, rules, fees, typeNames, locationNames) {
   aoa[3] = [];
   aoa[ORDERS_XLSX_HEADER_ROW] = ["Character", "Item", "Side", "Station", "Qty Remain", "Qty Total",
     "Your Price", "Avg Cost", "Jita Ref", "vs Jita %", "Best Rival Offer", "vs Best %", "Markup %",
-    "Target", "Delta", "Impact", "Margin %", "Est. Profit", "Proj. Margin %", "Proj. Profit"];
+    "Target", "Delta", "Impact", "Margin %", "Est. Profit", "Proj. Margin %", "Proj. Profit", "Breakeven price"];
 
   const maxPrice = Math.floor(Number.MAX_SAFE_INTEGER / 100);
   const formulas = [];
@@ -3868,7 +3888,7 @@ function buildOrdersExportPlan(rows, rules, fees, typeNames, locationNames) {
       unreadable ? "" : row.bestRef ?? "",
       "",
       hasOverride ? rules.perItem[o.type_id] : "",
-      "", "", "", "", "", "", "",
+      "", "", "", "", "", "", "", "",
     ];
 
     const G = xlsxAddr(r, 6), H = xlsxAddr(r, 7), I = xlsxAddr(r, 8), K = xlsxAddr(r, 10),
@@ -3903,13 +3923,21 @@ function buildOrdersExportPlan(rows, rules, fees, typeNames, locationNames) {
 
     if (o.is_buy_order) {
       formulas.push({ r, c: 16, f: `IF(${noJita},"",(${I}-${G})/${I}*100)` });
-      // Leave the three sell-only metrics blank for buy orders.
+      // Leave the sell-only metrics blank for buy orders.
     } else if (row.basisState === "known") {
+      // Remove floating-point noise at exact ticks before rounding up to the
+      // first valid sell price that covers cost, broker fee and sales tax.
+      const gross = `${H}/${afterFees}`;
+      const magnitude = `INT(LOG10(${gross}))`;
+      const breakeven = `ROUNDUP(ROUND(${gross},13-${magnitude}),MIN(2,3-${magnitude}))`;
+      const invalid = `OR(${H}="",${H}<=0,${brokerFeeAddr}<0,${salesTaxAddr}<0,${brokerFeeAddr}+${salesTaxAddr}>=100)`;
+      formulas.push({ r, c: 20, f: `IF(${invalid},"",IF(${breakeven}>${maxPrice},"",${breakeven}))` });
+
       // Current sell metrics require a Jita reference. Projected metrics can
       // use a rival-based target even when that reference is missing.
       for (const [price, col] of [[G, 16], [N, 18]]) {
         const missing = `OR(${price}="",${H}="",${H}<=0${price === G ? `,${I}=""` : ""})`;
-        const profit = `((${price}*(1-${brokerFeeAddr}/100-${salesTaxAddr}/100))-${H})`;
+        const profit = `((${price}*${afterFees})-${H})`;
         formulas.push({ r, c: col,     f: `IF(${missing},"",${profit}/${H}*100)` });
         formulas.push({ r, c: col + 1, f: `IF(${missing},"",${profit}*${E})` });
       }
@@ -3941,7 +3969,7 @@ function exportOrdersToExcel() {
   // cached .v is silently dropped by the writer. Excel recalculates every
   // formula on open regardless, so the placeholder is never actually seen.
   plan.formulas.forEach(({ r, c, f }) => { ws[XLSX.utils.encode_cell({ r, c })] = { t: "n", f, v: 0 }; });
-  ws["!cols"] = [8, 22, 6, 22, 10, 10, 11, 11, 11, 10, 17, 11, 10, 11, 11, 11, 10, 12, 15, 13].map(wch => ({ wch }));
+  ws["!cols"] = [8, 22, 6, 22, 10, 10, 11, 11, 11, 10, 17, 11, 10, 11, 11, 11, 10, 12, 15, 13, 18].map(wch => ({ wch }));
 
   const wb = XLSX.utils.book_new();
   XLSX.utils.book_append_sheet(wb, ws, "My Orders");
@@ -4082,6 +4110,7 @@ function renderOrdersTable() {
              : key === "qty"     ? r.o.volume_remain
              : key === "price"   ? r.o.price
              : key === "avgCost" ? (r.avgCost ?? -Infinity)
+             : key === "breakeven" ? (r.breakeven ?? (ascending ? Infinity : -Infinity))
              : key === "ref"     ? (r.ref ?? -Infinity)
              : key === "vsJita"  ? (r.vsJitaPct ?? -Infinity)
              : key === "gap"     ? (r.vsBestPct == null ? -Infinity : Math.abs(r.vsBestPct))
@@ -4111,7 +4140,7 @@ function renderOrdersTable() {
   if (!tableView) return;
 
   if (!rows.length) {
-    tbody.innerHTML = `<tr><td colspan="17" style="text-align:center;padding:24px;color:var(--text-dim)">No orders match the selected filters.</td></tr>`;
+    tbody.innerHTML = `<tr><td colspan="18" style="text-align:center;padding:24px;color:var(--text-dim)">No orders match the selected filters.</td></tr>`;
     table.style.display = "table";
     msg.style.display = "none";
     return;
@@ -4126,8 +4155,8 @@ function renderOrdersTable() {
       ordersState.basis[o.type_id]?.fromBaseline === true
         ? ` <span title="Average recovered from an imported spreadsheet — the original purchases are older than EVE's own window, so this is the best figure available rather than a live weighted average" class="cost-note baseline">imported</span>` : "",
     ].join("");
-    const marginCls = r.marginPct == null ? "" : r.marginPct > 0 ? "profit-pos" : "profit-neg";
-    const projMarginCls = r.projMarginPct == null ? "" : r.projMarginPct > 0 ? "profit-pos" : "profit-neg";
+    const marginCls = !r.marginPct ? "" : r.marginPct > 0 ? "profit-pos" : "profit-neg";
+    const projMarginCls = !r.projMarginPct ? "" : r.projMarginPct > 0 ? "profit-pos" : "profit-neg";
     const vsJitaCls = r.vsJitaPct == null ? "" : r.vsJitaPct > 0 ? "profit-pos" : "profit-neg";
     const vsBestCls = { beaten: "profit-neg", winning: "profit-pos", tied: "profit-tie" }[r.vsBestState] ?? "";
     // Reserve 0.0% for exact ties. Show a bound for gaps that round to zero.
@@ -4163,6 +4192,7 @@ function renderOrdersTable() {
         ? `<button title="Show contributing purchases"
              onclick="openCostBasisDetail(${o.type_id})">${money(r.avgCost)}</button>`
         : "—"}${badge}</td>
+      <td class="col-num">${isk(r.breakeven)}</td>
       <td class="col-num">${r.ref != null ? money(r.ref) : "—"}</td>
       <td class="col-num ${vsJitaCls}">${r.vsJitaPct != null ? r.vsJitaPct.toFixed(1) + "%" : "—"}</td>
       <td class="col-num ${vsBestCls}"${vsBestStyle}${vsBestTitle}>${vsBestText}</td>

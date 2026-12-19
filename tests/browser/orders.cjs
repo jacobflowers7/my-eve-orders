@@ -164,6 +164,7 @@ async function checkDetails(page, sabre) {
   await details.waitFor();
   assert.match(await details.innerText(), /10,000 ISK\) below the best rival/);
   assert.match(await details.innerText(), /6,276,480 ISK less profit after fees/);
+  assert.match(await details.innerText(), /Breakeven price\s+58,570,000/);
   assert.match(await details.innerText(), /Jita target\s+64,800,000/);
   await details.locator('[data-copy="-1660000"]').click();
   assert.equal(await page.evaluate(() => window.copied), "-1660000");
@@ -201,7 +202,7 @@ async function checkBuyAdjustment(page, tengu) {
   assert.doesNotMatch(await tengu.innerText(), /Higher buy cost/);
 }
 
-async function checkPanels(page) {
+async function checkPanels(page, sabre) {
   for (const [button, content] of [
     ['#navigation [data-panel="pricing"]', "#broker-fee"],
     ['[data-panel="characters"]', "#sso-char-list"],
@@ -211,6 +212,21 @@ async function checkPanels(page) {
     if (!await page.locator(button).isVisible()) await page.click("#menu-toggle");
     await page.click(button);
     await page.locator(content).waitFor();
+    if (content === "#broker-fee") {
+      const fee = page.locator("#broker-fee"), tax = page.locator("#sales-tax");
+      const threshold = sabre.locator(".breakeven");
+      await tax.fill("3");
+      await tax.press("Tab");
+      assert.equal(await threshold.textContent(), "58,200,000", "tax changes the breakeven");
+      await fee.fill("2");
+      await fee.press("Tab");
+      assert.equal(await threshold.textContent(), "57,580,000", "broker fee changes the breakeven");
+      assert.equal(await sabre.locator(".copy-target").getAttribute("data-copy"), "64240000");
+      await fee.fill("3");
+      await tax.fill("3.6");
+      await tax.press("Tab");
+      assert.equal(await threshold.textContent(), "58,570,000");
+    }
     if (content === "#purchase-history-body") await page.locator(content).filter({ hasText: "Sabre" }).waitFor();
     await assertFits(page, content);
     await page.keyboard.press("Escape");
@@ -258,13 +274,17 @@ async function exercise(browser, width) {
   assert.equal(await rows.count(), 3, "starts with beaten orders only");
   assert.match(await sabre.innerText(), /Undercut/i);
   assert.match(await tengu.innerText(), /Outbid/i);
+  if (!mobile) {
+    assert.equal(await sabre.locator(".breakeven").innerText(), "58,570,000");
+    assert.equal(await tengu.locator(".breakeven").innerText(), "—");
+  }
   await assertFits(page, "Focus");
   if (!mobile) await checkFilters(page, rows);
   await checkArchAngel(page, rows);
   await checkCopy(page, sabre, tengu);
   await checkDetails(page, sabre);
   await checkBuyAdjustment(page, tengu);
-  await checkPanels(page);
+  await checkPanels(page, sabre);
   if (!mobile) await checkDelayedWallet(page);
   if (mobile) {
     await page.click("#filter-toggle");
@@ -281,9 +301,16 @@ async function exercise(browser, width) {
   await tableButton.click();
   await page.locator("#orders-table").waitFor();
   const row = page.locator("#orders-tbody tr").filter({ hasText: "Sabre" });
-  assert.equal(await row.locator("td").count(), 17, "advanced view retains all columns");
+  assert.equal(await row.locator("td").count(), 18, "advanced view includes breakeven");
   assert.equal(await row.locator(".target-value").innerText(), "64,240,000");
   const tableRows = page.locator("#orders-tbody tr");
+  const header = page.locator('th[data-sort-key="breakeven"]');
+  assert.equal(await header.innerText(), "Breakeven price");
+  const column = await header.evaluate(th => th.cellIndex);
+  assert.equal(await row.locator("td").nth(column).innerText(), "58,570,000");
+  assert.equal(await tableRows.filter({hasText: "Tengu"}).locator("td").nth(column).innerText(), "—");
+  await header.click();
+  assert.match(await tableRows.first().innerText(), /Sabre/, "sorting keeps unavailable prices last");
   assert.equal(await tableRows.filter({ hasText: "Morphite" }).locator(".target-value").count(), 0);
   await tableRows.filter({ hasText: "Arch Angel EMP M" }).locator(".target-value").click();
   assert.equal(await page.evaluate(() => window.copied), "6896", "table copies the same price as Focus and Details");
@@ -300,8 +327,10 @@ async function exercise(browser, width) {
     await page.getByRole("button", { name: "Compact", exact: true }).click();
     assert.equal(await row.locator("td:visible").count(), 9);
     await page.click("#column-button");
+    await page.getByRole("checkbox", {name:"Breakeven price"}).check();
+    assert.equal(await row.locator("td").nth(column).isVisible(), true);
     await page.getByRole("button", { name: "All columns", exact: true }).click();
-    assert.equal(await row.locator("td:visible").count(), 17);
+    assert.equal(await row.locator("td:visible").count(), 18);
     await page.click('[data-status="beaten"]');
     assert.equal(await tableRows.count(), 3);
     const download = page.waitForEvent("download");
@@ -314,12 +343,14 @@ async function exercise(browser, width) {
       const wb = XLSX.read(data, { type: "base64" });
       const ws = wb.Sheets["My Orders"];
       return { history: !!wb.Sheets["Purchase History"], orders: XLSX.utils.decode_range(ws["!ref"]).e.r - 4,
-               formula: ws.N6.f };
+               formula: ws.N6.f, breakeven: ws.U6.f, lastHeader: ws.U5.v };
     }, workbook);
     assert.equal(result.history, true);
     assert.equal(result.orders, 8, "export includes orders outside the current filter");
     assert.match(result.formula, /K6/, "export uses the best rival");
     assert.match(result.formula, /I6.*M6/, "live target formula preserved");
+    assert.equal(result.lastHeader, "Breakeven price");
+    assert.match(result.breakeven, /H6.*\$D\$3.*\$F\$3/, "breakeven uses average cost and both fee settings");
   }
   assert.deepEqual(errors, []);
   await page.close();
