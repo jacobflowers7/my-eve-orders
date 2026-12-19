@@ -15,6 +15,7 @@
       --teal:     #4ab8c8;
       --red:      #e05050;
       --green:    #50c878;
+      --amber:    #e0a040;
       --text:     #c8cfe0;
       --text-dim: #667080;
       --font:     'Segoe UI', system-ui, sans-serif;
@@ -180,6 +181,8 @@
     .col-num  { text-align: right; font-variant-numeric: tabular-nums; font-family: monospace; }
     .profit-pos { color: var(--green); }
     .profit-neg { color: var(--red); }
+    /* Neither a win nor a loss: a rival sitting on your exact price. */
+    .profit-tie { color: var(--amber); }
     .margin-hi  { color: var(--gold2); font-weight: 600; }
     .margin-mid { color: var(--text); }
 
@@ -356,7 +359,7 @@
         <th class="col-num" data-sort-key="avgCost" onclick="setOrdersSort('avgCost')" title="Weighted-average price paid, pooled across all characters">Avg Cost</th>
         <th class="col-num" data-sort-key="ref" onclick="setOrdersSort('ref')" title="Jita 4-4 sell price — 5% volume-weighted percentile of the sell book, so single-unit troll orders don't set it. Falls back to the buy side only when nothing is for sale at all.">Jita Ref</th>
         <th class="col-num" data-sort-key="vsJita" onclick="setOrdersSort('vsJita')" title="Your current posted price vs the Jita reference, right now — (price − ref) / ref × 100. Positive = priced above Jita. No cost-basis needed, so this stays populated even when Margin % is n/a.">vs Jita %</th>
-        <th class="col-num" data-sort-key="vsBest" onclick="setOrdersSort('vsBest')" title="Your price vs the BEST live offer on your own side (lowest sell / highest buy) at this exact station right now. Green 0.0% means nobody has beaten you — you hold the best price or are tied for it; &quot;solo&quot; means nobody else is even listed there. ANY red value means a rival is ahead of you, however small: sells read positive (how far above the cheapest you are), buys negative (how far below the top bid), and an undercut too fine to show at one decimal reads &quot;&lt;0.1%&quot; rather than rounding to zero. Blank only when the station's book can't be read at all.">vs Best %<br><span id="orders-filter-vsbest" onclick="event.stopPropagation()"></span></th>
+        <th class="col-num" data-sort-key="vsBest" onclick="setOrdersSort('vsBest')" title="Your price compared with the best rival sell or buy order at this station. Green means you lead, amber means a tie and red means a rival leads. Solo means no rival is listed. A dash means the book is unavailable or out of date. Only orders from characters loaded here can be excluded, so log in all your trading characters.">vs Best %<br><span id="orders-filter-vsbest" onclick="event.stopPropagation()"></span></th>
         <th class="col-num" title="Per-item markup % — blank uses the global rule">Markup %</th>
         <th class="col-num" data-sort-key="target" onclick="setOrdersSort('target')" title="Ref × (1±markup). Click a value to copy it">Target</th>
         <th class="col-num" data-sort-key="delta" onclick="setOrdersSort('delta')" title="Target − your price: the amount to adjust your price by to hit Target. Click to copy">Δ Price</th>
@@ -1959,7 +1962,7 @@ async function fetchStructureBooksInto(regionBooks, orders) {
         if (side.some(x => x.orderId === o.order_id)) continue;
         side.push({ price: o.price, remain: o.volume_remain, locationId: structureId, orderId: o.order_id });
       }
-      // Re-establish best-first ordering; stationBestRef reads the head.
+      // Re-establish best-first ordering; stationRivals reads the head.
       for (const typeId of typeIds) {
         const out = regionBooks[regionId]?.[typeId];
         if (!out) continue;
@@ -1993,35 +1996,28 @@ async function fetchStructureBooksInto(regionBooks, orders) {
 }
 
 
-// The live reference for "the best offer at this exact station right now" —
-// lowest sell for a sell order, highest buy for a buy order. The order's OWN
-// posting is deliberately INCLUDED: the question being answered is "has anyone
-// beaten my price here?", so when nobody has, the best offer is ours and the
-// comparison lands on exactly 0%. Excluding it would instead measure the gap to
-// the runner-up, which reads as though we were losing while actually winning.
-function stationBestRef(regionBooks, order) {
+// The book is already sorted best-first. Exclude every loaded character's
+// orders at this station, even if a table filter hides that character.
+function stationRivals(regionBooks, order, myOrderIds) {
   const book = regionBooks[order.region_id]?.[order.type_id];
   if (!book) return null;
   const side = order.is_buy_order ? book.buy : book.sell;
-  const here = side.filter(o => o.locationId === order.location_id);
-  if (!here.length) return null;   // book unavailable for this station entirely
-  // Books are sorted best-first and filtering by station preserves that, so the
-  // head is the best offer. No volume percentile here: a one-unit troll order
-  // still beats you in the client's sort, which is what a trader is reacting to.
-  return here[0].price;
+  return side.filter(o => o.locationId === order.location_id && !myOrderIds.has(o.orderId));
 }
 
 
-// How many live orders (ours included) sit on this order's own side at this
-// order's own station. Distinct from stationBestRef: holding the best price
-// with a count of 1 means nobody else is even listed there ("solo"), while a
-// count > 1 means we're the best against real, visible competition — two
-// states a trader wants to tell apart even though both land on 0% by price.
-function stationOfferCount(regionBooks, order) {
+// Our live order must appear on the correct side at this station. Otherwise
+// a stale feed or restricted market could produce a false "solo" or rival.
+function stationBookReadable(regionBooks, order) {
   const book = regionBooks[order.region_id]?.[order.type_id];
-  if (!book) return null;
+  if (!book || order.order_id == null) return false;
   const side = order.is_buy_order ? book.buy : book.sell;
-  return side.filter(o => o.locationId === order.location_id).length;
+  return side.some(o => o.locationId === order.location_id && o.orderId === order.order_id);
+}
+
+
+function myOrderIdSet(orders) {
+  return new Set(orders.map(o => o.order_id));
 }
 
 
@@ -2101,7 +2097,7 @@ function resolveMarkupPct(rules, typeId) {
 // The one place margin math lives. Sell margins are net of broker fee + sales
 // tax against pooled avg cost; buy "margin" is distance under the reference
 // (no basis involved — a buy order is acquisition, not liquidation).
-function deriveOrderRow(order, basisEntry, ref, rules, fees, bestRef, soloAtStation) {
+function deriveOrderRow(order, basisEntry, ref, rules, fees, bestRef, bookReadable) {
   const markupPct = resolveMarkupPct(rules, order.type_id);
   const m = markupPct / 100;
   const avgCost = basisEntry?.avgCost ?? null;
@@ -2125,20 +2121,20 @@ function deriveOrderRow(order, basisEntry, ref, rules, fees, bestRef, soloAtStat
   // so it stays populated even when marginPct is n/a for lack of purchase history.
   const vsJitaPct = ref != null && ref > 0 ? (order.price - ref) / ref * 100 : null;
 
-  // Distance from the best LIVE offer on our own side at our own station.
-  // stationBestRef includes our own posting, so 0 means nothing has beaten us —
-  // whether we're tied with a rival or the only one there. Sells read >= 0 (how
-  // far above the cheapest we sit), buys read <= 0 (how far below the top bid);
-  // either way, further from zero is worse.
+  // A higher price beats a rival on buys and loses on sells.
   const vsBestPct = bestRef != null && bestRef > 0 ? (order.price - bestRef) / bestRef * 100 : null;
 
-  // "Solo" is a distinct state from "beat everyone": it means nobody else is
-  // even listed at this station on this side, so 0% would overstate what was
-  // actually accomplished. Only meaningful once we know the book at all —
-  // soloAtStation is undefined/null when bestRef itself is null.
-  const isSolo = bestRef != null && soloAtStation === 1;
+  // Classify before rounding so even the smallest real undercut stays visible.
+  const vsBestState =
+      !bookReadable            ? "unreadable"
+    : vsBestPct == null        ? "solo"
+    : vsBestPct === 0          ? "tied"
+    : (order.is_buy_order ? vsBestPct < 0 : vsBestPct > 0) ? "beaten"
+    :                            "winning";
+  const isSolo = vsBestState === "solo";
 
-  return { target, delta, impact, marginPct, estProfit, vsJitaPct, vsBestPct, isSolo, avgCost, basisState, markupPct };
+  return { target, delta, impact, marginPct, estProfit, vsJitaPct, vsBestPct, vsBestState,
+            isSolo, avgCost, basisState, markupPct };
 }
 
 
@@ -2230,14 +2226,15 @@ async function refreshOrders() {
 }
 
 
-// rules/fees are passed in, not loaded here — this runs once per row and both
-// reads hit localStorage / the DOM.
-function orderRowView(o, rules, fees) {
+// Render and export share one set of owned IDs across all their rows.
+function orderRowView(o, rules, fees, myOrderIds = myOrderIdSet(ordersState.orders)) {
   const book  = ordersState.books[o.type_id] ?? { sell: [], buy: [] };
   const ref   = jitaRefPrice(book.sell, book.buy);
-  const bestRef = stationBestRef(ordersState.regionBooks ?? {}, o);
-  const soloAtStation = stationOfferCount(ordersState.regionBooks ?? {}, o);
-  const d     = deriveOrderRow(o, ordersState.basis[o.type_id], ref, rules, fees, bestRef, soloAtStation);
+  const regionBooks = ordersState.regionBooks ?? {};
+  const bookReadable = stationBookReadable(regionBooks, o);
+  // Suppress stale prices in sorting and export as well as the visible cell.
+  const bestRef = bookReadable ? stationRivals(regionBooks, o, myOrderIds)[0]?.price ?? null : null;
+  const d     = deriveOrderRow(o, ordersState.basis[o.type_id], ref, rules, fees, bestRef, bookReadable);
   return { o, ref, bestRef, ...d };
 }
 
@@ -2699,7 +2696,7 @@ function buildOrdersExportPlan(rows, rules, fees, typeNames, locationNames) {
     "Broker Fee %", fees.brokerFee * 100, "Sales Tax %", fees.salesTax * 100];
   aoa[3] = [];
   aoa[ORDERS_XLSX_HEADER_ROW] = ["Character", "Item", "Side", "Station", "Qty Remain", "Qty Total",
-    "Your Price", "Avg Cost", "Jita Ref", "vs Jita %", "Best Offer", "vs Best %", "Markup %",
+    "Your Price", "Avg Cost", "Jita Ref", "vs Jita %", "Best Rival Offer", "vs Best %", "Markup %",
     "Target", "Delta", "Impact", "Margin %", "Est. Profit"];
 
   const formulas = [];
@@ -2772,7 +2769,8 @@ function exportOrdersToExcel() {
   }
   const rules = loadOrderRules();
   const fees = currentFees();
-  const rows = ordersState.orders.map(o => orderRowView(o, rules, fees));
+  const myOrderIds = myOrderIdSet(ordersState.orders);
+  const rows = ordersState.orders.map(o => orderRowView(o, rules, fees, myOrderIds));
   const plan = buildOrdersExportPlan(rows, rules, fees, ordersState.typeNames, ordersState.names);
 
   const ws = XLSX.utils.aoa_to_sheet(plan.aoa);
@@ -2879,10 +2877,10 @@ function renderOrdersTable() {
   const filteredOrders = ordersState.orders.filter(o =>
     (!ordersFilterCharacterId || String(o.characterId) === ordersFilterCharacterId) &&
     (!ordersFilterStationId || String(o.location_id) === ordersFilterStationId));
-  // isSolo only exists once a row is derived (it needs the region book), so
-  // the solo filter is applied post-derivation rather than joining the other
-  // two filters above.
-  const rows = filteredOrders.map(o => orderRowView(o, rules, fees))
+  // Hidden characters still own their orders. Apply the solo filter only
+  // after checking each row against the full roster.
+  const myOrderIds = myOrderIdSet(ordersState.orders);
+  const rows = filteredOrders.map(o => orderRowView(o, rules, fees, myOrderIds))
     .filter(r => !ordersFilterSoloOnly || r.isSolo);
   const key = ordersSortKey;
   const val = r => key === "character" ? r.o.characterName
@@ -2923,32 +2921,21 @@ function renderOrdersTable() {
     ].join("");
     const marginCls = r.marginPct == null ? "" : r.marginPct > 0 ? "profit-pos" : "profit-neg";
     const vsJitaCls = r.vsJitaPct == null ? "" : r.vsJitaPct > 0 ? "profit-pos" : "profit-neg";
-    // Zero is the good state here, not "neutral": it means nobody has undercut
-    // or outbid you. bestRef INCLUDES our own posting, so "nobody beat me"
-    // lands on exactly 0 by construction — which makes any tolerance band
-    // around zero actively harmful. The standard undercut in this game is a
-    // hair (0.01 ISK, or a few hundredths of a percent), so a band wide enough
-    // to swallow it greens out precisely the case this column exists to catch.
-    // Test the DIRECTION instead: a sell is beaten only when priced above the
-    // best offer, a buy only when bidding below the best bid. Reading the wrong
-    // way round (sell under the station best) means our own order is missing
-    // from the book, i.e. we're cheapest — a win, not a loss.
-    const vsBestBeaten = r.vsBestPct == null ? false
-      : o.is_buy_order ? r.vsBestPct < 0 : r.vsBestPct > 0;
-    // "Solo" gets its own muted style — it's not a competitive win, just the
-    // absence of anyone to compete with, so it shouldn't read as visually
-    // equivalent to "beat real competitors" (green) or "beaten" (red).
-    const vsBestCls = r.isSolo || r.vsBestPct == null ? "" : vsBestBeaten ? "profit-neg" : "profit-pos";
-    // Rounding a real undercut to "0.0%" is the same lie in numeric form, so
-    // print the bound rather than a zero we know to be false. The exact price
-    // to beat is already one column to the left.
-    const vsBestRounded = vsBestBeaten && Math.abs(r.vsBestPct) < 0.05;
-    const vsBestText = r.vsBestPct == null ? "—"
-      : vsBestRounded ? (o.is_buy_order ? "&gt;-0.1%" : "&lt;0.1%")
-      : r.vsBestPct.toFixed(1) + "%";
+    const vsBestCls = { beaten: "profit-neg", winning: "profit-pos", tied: "profit-tie" }[r.vsBestState] ?? "";
+    // Reserve 0.0% for exact ties. Show a bound for gaps that round to zero.
+    const vsBestRounded = (r.vsBestState === "beaten" || r.vsBestState === "winning")
+      && Math.abs(r.vsBestPct) < 0.05;
+    const vsBestText =
+        r.vsBestState === "unreadable" ? "—"
+      : r.vsBestState === "solo"       ? "solo"
+      : vsBestRounded                  ? (r.vsBestPct < 0 ? "&gt;-0.1%" : "&lt;0.1%")
+      :                                  r.vsBestPct.toFixed(1) + "%";
     const vsBestStyle = r.isSolo ? ` style="color:var(--text-dim);font-style:italic"` : "";
-    const vsBestTitle = r.isSolo ? ` title="No competing orders are listed at this station"`
-      : vsBestRounded ? ` title="Undercut by less than 0.1% — ${escHtml(Math.abs(r.vsBestPct).toPrecision(2))}% behind the best offer here"`
+    const vsBestTitle =
+        r.vsBestState === "solo"       ? ` title="No other player has an order on this side at this station"`
+      : r.vsBestState === "unreadable" ? ` title="The station's market book is unavailable or out of date"`
+      : r.vsBestState === "tied"       ? ` title="A rival is listed at your exact price"`
+      : vsBestRounded ? ` title="${r.vsBestState === "beaten" ? "Behind" : "Ahead of"} the best rival offer by ${escHtml(Math.abs(r.vsBestPct).toPrecision(2))}%"`
       : "";
     const copyCell = v => v == null ? "—"
       : `<span style="cursor:pointer;text-decoration:underline dotted" title="Click to copy"
@@ -2966,7 +2953,7 @@ function renderOrdersTable() {
         : "—"}${badge}</td>
       <td class="col-num">${r.ref != null ? money(r.ref) : "—"}</td>
       <td class="col-num ${vsJitaCls}">${r.vsJitaPct != null ? r.vsJitaPct.toFixed(1) + "%" : "—"}</td>
-      <td class="col-num ${vsBestCls}"${vsBestStyle}${vsBestTitle}>${r.isSolo ? "solo" : vsBestText}</td>
+      <td class="col-num ${vsBestCls}"${vsBestStyle}${vsBestTitle}>${vsBestText}</td>
       <td class="col-num"><input type="number" class="shop-input" style="width:60px" step="1"
             value="${override ?? ""}" placeholder="${rules.globalPct}"
             onchange="setOrderMarkup(${o.type_id}, parseFloat(this.value))"></td>
