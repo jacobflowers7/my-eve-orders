@@ -26,7 +26,7 @@ Then open `http://localhost:8080/`.
 
 ## Logging in
 
-Just click **Log In** — the EVE application Client ID is baked into `SSO_CLIENT_ID` near the top of the `<script>` in [index.html](index.html), so there's nothing to paste. Repeat for every character you want tracked; logging in again with the app already open adds a character, it doesn't replace the current one.
+Choose **Log in with EVE SSO**, then **Refresh**. Use **Characters** to add or reconnect other pilots. The app already includes the public client ID in `SSO_CLIENT_ID` in [index.html](index.html). On phones, open the menu for Characters, Wallets, Pricing and Purchase history.
 
 A Client ID is a public identifier, not a secret — this app uses PKCE (no client secret involved), so embedding it is safe. Every visitor still authenticates as their own EVE character through EVE's own SSO login screen; nothing about who's logged in is shared between visitors. Each browser keeps its own signed-in characters (tokens included) in its own `localStorage`, isolated from everyone else who uses the page.
 
@@ -41,6 +41,15 @@ Register your own application at [developers.eveonline.com/applications](https:/
    - `esi-markets.structure_markets.v1`
 2. Set the callback URL to exactly wherever you're hosting the page — including the trailing slash — since `redirect_uri` is computed from `location.origin + location.pathname` and EVE's SSO rejects any mismatch. Add every URL you'll open it from (e.g. both `http://localhost:8080/` for local dev and your real deployed URL) as separate callbacks on the same application.
 3. Replace the `SSO_CLIENT_ID` constant in `index.html` with your application's Client ID.
+
+## Repricing an order
+
+- **Focus** opens on **Needs repricing**. Undercut sells and outbid buys appear in descending order of impact, the absolute change in unit price multiplied by the quantity left. Choose **All orders** to see the rest. The small scale shows your listing as a dot, the rival as a ring and the target as a diamond. Each order has its own scale.
+- **Copy target** copies a plain number without commas or a currency suffix. Paste it in the EVE client. A copy confirmation leaves the order in the queue until a refresh shows a change. If clipboard access fails, select the value manually or retry.
+- **Details** opens beside the queue on large screens and fills the screen on phones. Select an order to inspect fees, cost, projected profit and the exact station. Use **Apply** to override the markup for that item across all characters. **Reset** restores the global rule. The target uses Jita plus markup on sells and Jita minus markup on buys. Check amber warnings before copying a target that ties or still trails a rival.
+- **Table** starts with all orders and retains the 17 sortable or editable columns. Use **Columns** to choose a compact set or individual fields. The item stays visible while scrolling sideways. **Export all** includes every loaded order regardless of filters.
+
+Item thumbnails use the [EVE Image Server](https://developers.eveonline.com/docs/services/image-server/) with public type IDs. Missing images do not prevent pricing or copying.
 
 ## The "vs Best %" column
 
@@ -64,7 +73,7 @@ For a sell order, **Proj. Margin %** and **Proj. Profit** show what you would ea
 
 ## Filtering the table
 
-The **Char** and **Station** column headers each carry a dropdown, populated from whichever characters and stations actually appear in your current order list. Pick one to narrow the table to just that character or station — the two filters combine (AND), and either can be reset back to "All" from its own dropdown. If a filtered character or station later has no orders (they logged out, the order closed), the filter resets itself back to "All" on the next refresh rather than silently showing an empty table.
+Combine item search, character, station and buy/sell filters in the toolbar. On smaller screens, use **Filter** for the extra competition states, sorting and view controls. Character and station choices automatically reset when they disappear from a refresh. Press `/` to search and Escape to close a panel or return from Details.
 
 ## Cost-basis model
 
@@ -72,7 +81,7 @@ Average cost is a **weighted average**, not FIFO, pooled across every character 
 
 The wallet-transaction ledger only has data since you started using this tool (ESI only serves a rolling window of recent transactions, walked backward on each refresh). Items bought before that show cost basis as **n/a** rather than a confidently wrong number — unless a recovered average covers them, in which case they're badged `imported` (see [Purchase History cache](#purchase-history-cache)).
 
-**Corp-funded purchases** (buys paid from a corporation wallet) are excluded from the average by default, since shared corp stock pooled into a personal average would misstate it. If your corp is really just an ISK source — a one-person buying corp whose purchases land in your own hangar — turn on **Count corp-funded buys** in the Cost Basis section and they'll pool in like any personal buy (marked with a `corp` badge in the Avg Cost detail view). The data comes from the character-wallet scope you've already granted; no corp roles or extra scopes are needed, and the toggle takes effect immediately without a refresh.
+**Corp-funded purchases** (buys paid from a corporation wallet) are excluded from the average by default, since shared corp stock pooled into a personal average would misstate it. If your corp is really just an ISK source — a one-person buying corp whose purchases land in your own hangar — turn on **Count corp-funded buys in average cost** under **Pricing** and they'll pool in like any personal buy (marked with a `corp` badge in the Avg Cost detail view). The data comes from the character-wallet scope you've already granted; no corp roles or extra scopes are needed, and the toggle takes effect immediately without a refresh.
 
 ## Purchase History cache
 
@@ -82,10 +91,10 @@ This tool keeps its own copy. Every refresh walks the transaction feed backward 
 
 **The cache lives in your browser only.** Clearing site data, switching browsers, or moving to a new machine wipes it — and anything older than EVE's window can never be re-fetched. So back it up:
 
-- **⬇ Backup to JSON** — downloads every cached transaction as a `.json` file.
-- **⬆ Restore from file** — merges a backup back in. Imports are deduplicated by character and transaction ID. Transactions and recovered averages are saved together. Keep the original backup if the browser reports a storage error.
+- **Backup to JSON** — downloads every cached transaction as a `.json` file.
+- **Restore from file** — merges a backup back in. Imports are deduplicated by character and transaction ID. Transactions and recovered averages are saved together. Keep the original backup if the browser reports a storage error.
 
-Open **Purchase History** next to the Export button to see what's cached: record count, oldest and newest dates, per-character breakdown, and a filterable table. It also warns when a character's history walk is unfinished after an interrupted sync.
+Open **Purchase history** from the navigation to see what's cached: record count, oldest and newest dates, per-character breakdown, and a filterable table. It also warns when a character's history walk is unfinished after an interrupted sync.
 
 ### Recovering averages from old spreadsheets
 
@@ -95,7 +104,7 @@ A real ledger average always wins — a baseline only ever fills a gap.
 
 ### Excel export
 
-The main **⬇ Export to Excel** now includes a **Purchase History** sheet alongside My Orders. It carries the character, type, transaction, and location ids alongside the readable names, so the sheet round-trips: restore that same `.xlsx` later and every purchase comes back. Restoring also accepts any older EVE Orders export for its Avg Cost column.
+**Export all** includes a **Purchase History** sheet alongside My Orders. It carries the character, type, transaction, and location ids alongside the readable names, so the sheet round-trips: restore that same `.xlsx` later and every purchase comes back. Restoring also accepts any older EVE Orders export for its Avg Cost column.
 
 ## Tests
 
@@ -104,6 +113,12 @@ bash tests/run.sh
 ```
 
 The Node tests run the app's inline script with simulated ESI responses, storage and DOM elements. Workbook tests write and read actual XLSX bytes with the bundled SheetJS library. No live account is needed.
+
+For the offline desktop and mobile workflow tests, use an environment with Playwright and Chromium installed. Set `CHROMIUM_PATH` if using a separate Chromium binary.
+
+```bash
+node tests/browser/orders.cjs
+```
 
 ## Origin
 
